@@ -69,3 +69,25 @@ test('a shift starting today pushes today to tomorrow and the Saturday optional 
   assert.equal(title(SAT, s), 'Upper Body B');
   assert.equal(title(THU, s), 'BodyBalance');
 });
+
+test('backdate: a missed Monday can land on an unlogged yesterday', () => {
+  const s = defaultState();
+  const fromToday = planWeekShift(MON, s, WED);
+  assert.ok(fromToday.moves.every((m) => m.to >= WED), 'default skips past days');
+  const shift = planWeekShift(MON, s, WED, { includePast: true });
+  assert.equal(shift.ok, true);
+  assert.equal(shift.backdated, true);
+  apply(s, shift);
+  assert.equal(title(TUE, s), 'Upper Body A');
+  assert.equal(title(WED, s), 'Lower A: Squat + Quads');
+  assert.equal(title(MON, s), 'Core + Recovery');
+});
+
+test('backdate still skips a logged past day', () => {
+  const s = defaultState();
+  s.workoutSessions[TUE] = logged;
+  const shift = planWeekShift(MON, s, THU, { includePast: true });
+  assert.equal(shift.ok, true);
+  assert.ok(!(TUE in shift.assignments), 'logged Tuesday untouched');
+  assert.equal(shift.moves[0].to, WED);
+});
