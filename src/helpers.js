@@ -989,7 +989,10 @@ function lightWorkoutSlot(date, state) {
 // training; the first light day absorbs the shift and its session lands on
 // `start`. If the week has no light day left, the last session of the week is
 // the one that ends up on `start` (dropped, when `start` is in the past).
-export function planWeekShift(start, state, today = todayKey()) {
+// `includePast` backdates the shift: unlogged past days of the week count as
+// open too, so a missed day can land on yesterday when that is the day the
+// workout was actually done (logged after the fact).
+export function planWeekShift(start, state, today = todayKey(), { includePast = false } = {}) {
   const fail = (reason) => ({ ok: false, reason, moves: [], assignments: {}, dropped: null });
   if (!start) return fail('Choose a day to shift from.');
   const monday = mondayOfWeek(start);
@@ -1001,7 +1004,7 @@ export function planWeekShift(start, state, today = todayKey()) {
   if (lightWorkoutSlot(start, state)) return fail('This is a rest or light day, so there is nothing to shift. Shift from the day you missed.');
 
   const slots = [start];
-  const firstOpen = start < today ? today : addDays(start, 1);
+  const firstOpen = start < today && !includePast ? today : addDays(start, 1);
   for (let d = firstOpen; d <= sunday; d = addDays(d, 1)) {
     if (d === start || logged(d) || dayFlags(d, state).fastDay) continue;
     slots.push(d);
@@ -1024,7 +1027,8 @@ export function planWeekShift(start, state, today = todayKey()) {
   assignments[start] = source[used.length - 1];
   const last = { from: used[used.length - 1], to: start, title: title[used.length - 1] };
   const dropped = !absorbed && start < today ? last : null;
-  return { ok: true, reason: '', assignments, moves, absorbedBy: absorbed ? last : null, dropped, startInPast: start < today };
+  const backdated = includePast && moves.some((m) => m.to < today);
+  return { ok: true, reason: '', assignments, moves, absorbedBy: absorbed ? last : null, dropped, startInPast: start < today, backdated };
 }
 
 // ---------- catch-up for missed sessions ----------
