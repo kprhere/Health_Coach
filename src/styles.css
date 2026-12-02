@@ -798,6 +798,13 @@ table.data td:first-child, table.data th:first-child { text-align: left; color: 
   background: linear-gradient(135deg, rgba(52, 208, 222, 0.07), rgba(169, 156, 255, 0.055)); color: var(--cyan);
 }
 .swap-preview > div { min-width: 0; }
+.shift-preview {
+  display: grid; gap: 8px; padding: 13px; border: 1px solid rgba(52, 208, 222, 0.24); border-radius: 13px;
+  background: linear-gradient(135deg, rgba(52, 208, 222, 0.07), rgba(169, 156, 255, 0.055));
+}
+.shift-preview > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.shift-preview span { color: var(--faint); font-family: var(--mono); font-size: 10px; white-space: nowrap; }
+.shift-preview b { color: var(--text); font-size: 12px; line-height: 1.35; text-align: right; }
 .swap-preview > div:last-child { text-align: right; }
 .swap-preview span { display: block; color: var(--faint); font-family: var(--mono); font-size: 9.5px; margin-bottom: 4px; }
 .swap-preview b { display: block; color: var(--text); font-size: 12px; line-height: 1.35; }

@@ -29,7 +29,7 @@ import {
   supplementAdherence, hairHealthChecks, daysToLab,
   nutritionProfile, volumeTrend, muscleBalance, fmtVol, parseHealthParams, muscleWeekTrend,
   recompSignal, consistencyStreak, energyBalance, proteinPerLbLean, trainingLoadSummary,
-  customExercisePlanFits, workoutSwapPartner, workoutSessionHasData, missedSessions, setsByMuscleWindow, loggedSpanDays,
+  customExercisePlanFits, workoutSwapPartner, workoutShiftSource, planWeekShift, weekHasShift, mondayOfWeek, workoutSessionHasData, missedSessions, setsByMuscleWindow, loggedSpanDays,
   observedActivityFactor, plannedWalkingMinutes, progressWindowSummary, postScanCoaching, nextNoMoonReminder,
   exerciseProgressSeries, recentPersonalRecords, trainingActivity, trainingConsistency, volumeByMuscleWindow,
   definitionGoal, segmentSummary,
@@ -518,7 +518,8 @@ function PlanTab({ ctx }) {
               <div className="wd-title">{wp.title}</div>
               <div className="wd-focus">{wp.focus}</div>
               <div className="wd-tags">
-                {workoutSwapPartner(k, s) ? <span className="wd-tag swapped">swapped</span> : null}
+                {workoutShiftSource(k, s) ? <span className="wd-tag swapped">shifted</span>
+                  : workoutSwapPartner(k, s) ? <span className="wd-tag swapped">swapped</span> : null}
                 {f.swimDay ? <span className="wd-tag">swim</span> : null}
                 {f.fastDay ? <span className="wd-tag">fast</span> : null}
                 {f.vegDay ? <span className="wd-tag">veg</span> : null}
@@ -667,6 +668,7 @@ export function TrainTab({ ctx }) {
   const [swapping, setSwapping] = useState(false);
   const [swapDate, setSwapDate] = useState(addDays(ctx.selDate, 1));
   const [swapNotice, setSwapNotice] = useState('');
+  const [shifting, setShifting] = useState(false);
   const s = ctx.state;
   const plan = resolveWorkout(date, s);
   const catchUp = date === todayKey() ? missedSessions(date, s) : [];
@@ -682,7 +684,12 @@ export function TrainTab({ ctx }) {
   const balance = muscleBalance(s);
   const balanceTip = balance.hints[0];
   const fastEnd = fastEndTime(date, s);
-  const swapPartner = workoutSwapPartner(date, s);
+  const shiftSource = workoutShiftSource(date, s);
+  const swapPartner = shiftSource ? '' : workoutSwapPartner(date, s);
+  const shiftPlan = shifting ? planWeekShift(date, s, todayKey()) : null;
+  const weekShifted = weekHasShift(date, s);
+  const weekDates = Array.from({ length: 7 }, (_, i) => addDays(mondayOfWeek(date), i));
+  const shiftUndoLocked = weekDates.some((d) => workoutShiftSource(d, s) && workoutSessionHasData(s.workoutSessions && s.workoutSessions[d]));
   const targetSwapPartner = swapDate ? workoutSwapPartner(swapDate, s) : '';
   const currentWorkoutStarted = workoutSessionHasData(s.workoutSessions && s.workoutSessions[date]);
   const targetWorkoutStarted = swapDate ? workoutSessionHasData(s.workoutSessions && s.workoutSessions[swapDate]) : false;
@@ -700,6 +707,7 @@ export function TrainTab({ ctx }) {
   else if (hardFastConflict) swapBlockReason = 'A hard lifting workout cannot be moved onto a fasting day. Choose a non-fasting date or change that date’s nutrition mode first.';
   else if (currentWorkoutStarted) swapBlockReason = 'This workout already has logged data. Finish it here or remove those entries before swapping.';
   else if (targetWorkoutStarted) swapBlockReason = `${prettyDate(swapDate)} already has logged workout data, so it cannot be replaced.`;
+  else if (shiftSource || (swapDate && workoutShiftSource(swapDate, s))) swapBlockReason = 'One of these dates is part of a week shift. Undo the shift first, or shift again from another day.';
   else if (targetSwapPartner && targetSwapPartner !== date) swapBlockReason = `${prettyDate(swapDate)} is already part of another swap. Undo that swap first.`;
   const undoBlockReason = currentWorkoutStarted || partnerWorkoutStarted
     ? 'This swap is locked because one of the two dates now has logged workout data.'
@@ -831,9 +839,15 @@ export function TrainTab({ ctx }) {
                 title={wakeLockAvailable ? 'Keep the display on while this workout is open' : 'Screen wake lock is not supported by this browser'}
               ><Sun size={14} /> {screenAwake ? 'Screen awake' : 'Keep awake'}</button>
               <button className="btn xs ghost" onClick={openSwap}><ArrowLeftRight size={14} /> Swap day</button>
+              <button className="btn xs ghost" onClick={() => { setSwapNotice(''); setShifting(true); }}><ChevronRight size={14} /> Shift week</button>
             </div>
           </div>
 
+          {shiftSource ? (
+            <Banner tone="cyan" icon={ChevronRight}>
+              <b>Week shifted:</b> {shiftSource === date ? 'this day is back on its own scheduled workout' : <>this is the {prettyDate(shiftSource)} workout</>}. Nutrition stays on its original calendar date.
+            </Banner>
+          ) : null}
           {swapPartner ? (
             <Banner tone="cyan" icon={ArrowLeftRight}>
               <b>Workout days swapped:</b> this is the {prettyDate(plan.sourceDate)} workout. The {prettyDate(date)} workout moved to {prettyDate(swapPartner)}. Nutrition stays on its original calendar date.
@@ -914,6 +928,45 @@ export function TrainTab({ ctx }) {
         </Sheet>
       ) : null}
 
+      {shifting ? (
+        <Sheet title="Shift week" onClose={() => setShifting(false)}>
+          <div className="workout-swap-sheet">
+            <p className="hint">
+              Missed a day? The {prettyDate(date)} workout and the ones after it move forward one day, until the next rest or light day takes the gap. Shifts stay inside this week (Mon to Sun). Fasting days and days you already logged are skipped.
+            </p>
+            {shiftPlan && shiftPlan.ok ? (
+              <div className="shift-preview" aria-live="polite">
+                {shiftPlan.moves.map((m) => (
+                  <div key={m.to}><span>{prettyDate(m.to)}</span><b>{m.title}</b></div>
+                ))}
+                {shiftPlan.absorbedBy ? (
+                  <div><span>{prettyDate(date)}</span><b>{shiftPlan.absorbedBy.title} (moved off {prettyDate(shiftPlan.absorbedBy.from)})</b></div>
+                ) : null}
+              </div>
+            ) : null}
+            {shiftPlan && shiftPlan.ok && shiftPlan.dropped ? (
+              <Banner tone="amber" icon={AlertTriangle} role="alert">No rest day is left this week, so {shiftPlan.dropped.title} is dropped instead of moving into next week.</Banner>
+            ) : null}
+            {shiftPlan && !shiftPlan.ok ? <Banner tone="amber" icon={AlertTriangle} role="alert">{shiftPlan.reason}</Banner> : null}
+            <div className="btn-row">
+              <button className="btn sm primary" disabled={!shiftPlan || !shiftPlan.ok} onClick={() => {
+                ctx.shiftWeekFrom(date);
+                setSwapNotice(`Shifted this week's workouts forward from ${prettyDate(date)}.`);
+                setShifting(false);
+              }}><ChevronRight size={14} /> Confirm shift</button>
+              {weekShifted ? (
+                <button className="btn sm ghost" disabled={shiftUndoLocked} title={shiftUndoLocked ? 'A shifted day already has logged workout data.' : ''} onClick={() => {
+                  ctx.clearWeekShift(date);
+                  setSwapNotice('Undid the shifts for this week.');
+                  setShifting(false);
+                }}>Undo week shift</button>
+              ) : null}
+              <button className="btn sm ghost" onClick={() => setShifting(false)}>Cancel</button>
+            </div>
+            {weekShifted && shiftUndoLocked ? <p className="hint">Undo is locked because a shifted day already has logged workout data.</p> : null}
+          </div>
+        </Sheet>
+      ) : null}
       {swapping ? (
         <Sheet title="Swap workout days" onClose={() => setSwapping(false)}>
           {swapPartner ? (
@@ -2288,6 +2341,7 @@ export default function BodyRecompOS() {
     const firstPartner = workoutSwapPartner(firstDate, prev);
     const secondPartner = workoutSwapPartner(secondDate, prev);
     if (firstPartner || secondPartner) return prev;
+    if (workoutShiftSource(firstDate, prev) || workoutShiftSource(secondDate, prev)) return prev;
 
     const next = clone(prev);
     if (!next.workoutSwaps) next.workoutSwaps = {};
@@ -2297,6 +2351,27 @@ export default function BodyRecompOS() {
     // them lets each date initialize from its newly swapped plan.
     [firstDate, secondDate].forEach((key) => {
       if (next.workoutSessions[key] && !workoutSessionHasData(next.workoutSessions[key])) delete next.workoutSessions[key];
+    });
+    return next;
+  });
+  const shiftWeekFrom = (start) => setState((prev) => {
+    const shift = planWeekShift(start, prev, todayKey());
+    if (!shift.ok) return prev;
+    const next = clone(prev);
+    next.workoutShifts = { ...(next.workoutShifts || {}), ...shift.assignments };
+    Object.keys(shift.assignments).forEach((key) => {
+      if (next.workoutSessions[key] && !workoutSessionHasData(next.workoutSessions[key])) delete next.workoutSessions[key];
+    });
+    return next;
+  });
+  const clearWeekShift = (anyDate) => setState((prev) => {
+    const days = Array.from({ length: 7 }, (_, i) => addDays(mondayOfWeek(anyDate), i)).filter((d) => workoutShiftSource(d, prev));
+    if (!days.length) return prev;
+    if (days.some((d) => workoutSessionHasData(prev.workoutSessions && prev.workoutSessions[d]))) return prev;
+    const next = clone(prev);
+    days.forEach((d) => {
+      delete next.workoutShifts[d];
+      if (next.workoutSessions[d] && !workoutSessionHasData(next.workoutSessions[d])) delete next.workoutSessions[d];
     });
     return next;
   });
@@ -2507,7 +2582,7 @@ export default function BodyRecompOS() {
 
   const ctx = {
     state, setState, mutate, patchSession, mutateEntry, getSession,
-    setMeal, setWatch, toggleHabit, setHabits, toggleSupplement, toggleBeverage, toggleActivity, setActivityField, setSatMode, setDayOverride, swapWorkoutDates, clearWorkoutSwap, dismissMissed,
+    setMeal, setWatch, toggleHabit, setHabits, toggleSupplement, toggleBeverage, toggleActivity, setActivityField, setSatMode, setDayOverride, swapWorkoutDates, clearWorkoutSwap, shiftWeekFrom, clearWeekShift, dismissMissed,
     addScan, updateScan, deleteScan, setProfile, setSetting, setRestart, setExerciseNote, saveCustomExercise, deleteCustomExercise, restartCalendar, autoScanDate, recalcNow, replaceState, resetAll, loadDemo,
     doPull, doPush, syncStatus, syncBusy, syncPhase, syncLastAt, getSyncSecret,
     setSyncSecret: (value) => { setSyncSecret(value); setSyncCredentialVersion((version) => version + 1); },

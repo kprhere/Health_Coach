@@ -18,7 +18,7 @@ const DAY_MS = 86400000;
 // Device-local settings never sync.
 const LOCAL_ONLY_SETTINGS = new Set(['syncUrl', 'syncAuto']);
 const PER_FIELD_BY_DATE = ['habitLogs', 'watchLogs', 'supplementLogs', 'activity', 'beverageLogs'];
-const PER_KEY = ['mealLogs', 'saturdayMode', 'dayOverrides', 'workoutSwaps', 'restartWeights', 'customExercises', 'exerciseNotes', 'missedDismissed'];
+const PER_KEY = ['mealLogs', 'saturdayMode', 'dayOverrides', 'workoutSwaps', 'workoutShifts', 'restartWeights', 'customExercises', 'exerciseNotes', 'missedDismissed'];
 export const TRACKED_KEYS = ['settings', 'profile', 'program', 'workoutSessions', 'bodyScans', ...PER_FIELD_BY_DATE, ...PER_KEY];
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
