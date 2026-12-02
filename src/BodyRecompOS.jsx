@@ -669,7 +669,6 @@ export function TrainTab({ ctx }) {
   const [swapDate, setSwapDate] = useState(addDays(ctx.selDate, 1));
   const [swapNotice, setSwapNotice] = useState('');
   const [shifting, setShifting] = useState(false);
-  const [shiftBackdate, setShiftBackdate] = useState(false);
   const s = ctx.state;
   const plan = resolveWorkout(date, s);
   const catchUp = date === todayKey() ? missedSessions(date, s) : [];
@@ -687,9 +686,7 @@ export function TrainTab({ ctx }) {
   const fastEnd = fastEndTime(date, s);
   const shiftSource = workoutShiftSource(date, s);
   const swapPartner = shiftSource ? '' : workoutSwapPartner(date, s);
-  const shiftCanBackdate = date < todayKey() && addDays(date, 1) < todayKey();
-  const shiftOpts = { includePast: shiftCanBackdate && shiftBackdate };
-  const shiftPlan = shifting ? planWeekShift(date, s, todayKey(), shiftOpts) : null;
+  const shiftPlan = shifting ? planWeekShift(date, s) : null;
   const weekShifted = weekHasShift(date, s);
   const weekDates = Array.from({ length: 7 }, (_, i) => addDays(mondayOfWeek(date), i));
   const shiftUndoLocked = weekDates.some((d) => workoutShiftSource(d, s) && workoutSessionHasData(s.workoutSessions && s.workoutSessions[d]));
@@ -842,7 +839,7 @@ export function TrainTab({ ctx }) {
                 title={wakeLockAvailable ? 'Keep the display on while this workout is open' : 'Screen wake lock is not supported by this browser'}
               ><Sun size={14} /> {screenAwake ? 'Screen awake' : 'Keep awake'}</button>
               <button className="btn xs ghost" onClick={openSwap}><ArrowLeftRight size={14} /> Swap day</button>
-              <button className="btn xs ghost" onClick={() => { setSwapNotice(''); setShiftBackdate(false); setShifting(true); }}><ChevronRight size={14} /> Shift week</button>
+              <button className="btn xs ghost" onClick={() => { setSwapNotice(''); setShifting(true); }}><ChevronRight size={14} /> Shift week</button>
             </div>
           </div>
 
@@ -935,35 +932,22 @@ export function TrainTab({ ctx }) {
         <Sheet title="Shift week" onClose={() => setShifting(false)}>
           <div className="workout-swap-sheet">
             <p className="hint">
-              Missed a day? The {prettyDate(date)} workout and the ones after it move forward one day, until the next rest or light day takes the gap. Shifts stay inside this week (Mon to Sun). Fasting days and days you already logged are skipped.
+              Missed a day? The {prettyDate(date)} workout moves to the next day, that one moves to the day after, and so on until the next rest or light day, which is skipped. {prettyDate(date)} becomes a rest day. Days you already logged and fasting days are left alone.
             </p>
-            {shiftCanBackdate ? (
-              <div className="btn-row" role="group" aria-label="Shift starting point">
-                <button className={`btn xs ${shiftBackdate ? 'ghost' : 'primary'}`} aria-pressed={!shiftBackdate} onClick={() => setShiftBackdate(false)}>From today</button>
-                <button className={`btn xs ${shiftBackdate ? 'primary' : 'ghost'}`} aria-pressed={shiftBackdate} onClick={() => setShiftBackdate(true)}>Backdate from {prettyDate(addDays(date, 1))}</button>
-              </div>
-            ) : null}
-            {shiftCanBackdate && shiftBackdate ? (
-              <p className="hint">Backdate counts past days you did not log as open, so the shift runs as if you had done it the day after the missed one. Log the backdated workout on its new day.</p>
-            ) : null}
             {shiftPlan && shiftPlan.ok ? (
               <div className="shift-preview" aria-live="polite">
                 {shiftPlan.moves.map((m) => (
                   <div key={m.to}><span>{prettyDate(m.to)}</span><b>{m.title}</b></div>
                 ))}
-                {shiftPlan.absorbedBy ? (
-                  <div><span>{prettyDate(date)}</span><b>{shiftPlan.absorbedBy.title} (moved off {prettyDate(shiftPlan.absorbedBy.from)})</b></div>
-                ) : null}
+                <div><span>{prettyDate(date)}</span><b>Rest (missed)</b></div>
               </div>
             ) : null}
-            {shiftPlan && shiftPlan.ok && shiftPlan.dropped ? (
-              <Banner tone="amber" icon={AlertTriangle} role="alert">No rest day is left this week, so {shiftPlan.dropped.title} is dropped instead of moving into next week.</Banner>
-            ) : null}
+            {shiftPlan && shiftPlan.ok ? <p className="hint">Skipped this week: {shiftPlan.skipped.title} ({prettyDate(shiftPlan.skipped.from)}).</p> : null}
             {shiftPlan && !shiftPlan.ok ? <Banner tone="amber" icon={AlertTriangle} role="alert">{shiftPlan.reason}</Banner> : null}
             <div className="btn-row">
               <button className="btn sm primary" disabled={!shiftPlan || !shiftPlan.ok} onClick={() => {
-                ctx.shiftWeekFrom(date, shiftOpts);
-                setSwapNotice(`Shifted this week's workouts forward from ${prettyDate(date)}${shiftOpts.includePast ? ' (backdated)' : ''}.`);
+                ctx.shiftWeekFrom(date);
+                setSwapNotice(`Shifted this week's workouts forward from ${prettyDate(date)}.`);
                 setShifting(false);
               }}><ChevronRight size={14} /> Confirm shift</button>
               {weekShifted ? (
@@ -2366,8 +2350,8 @@ export default function BodyRecompOS() {
     });
     return next;
   });
-  const shiftWeekFrom = (start, opts) => setState((prev) => {
-    const shift = planWeekShift(start, prev, todayKey(), opts);
+  const shiftWeekFrom = (start) => setState((prev) => {
+    const shift = planWeekShift(start, prev);
     if (!shift.ok) return prev;
     const next = clone(prev);
     next.workoutShifts = { ...(next.workoutShifts || {}), ...shift.assignments };
