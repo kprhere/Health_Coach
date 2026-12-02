@@ -3,7 +3,7 @@
 // Pure-ish functions. Block-aware: understands single/superset/circuit/finisher/dropset.
 // ============================================================
 import {
-  PROGRAM, programOf, programDay, NUTRITION, EXERCISES, SEED_SCANS, HABITS,
+  PROGRAM, programOf, programDay, REST_DAY, NUTRITION, EXERCISES, SEED_SCANS, HABITS,
   PROFILE_DEFAULT, SETTINGS_DEFAULT, STORAGE_KEY, HEALTH_PARAM_MAP, DAILY_BEVERAGES, NO_MOON_DATES,
   DEFINITION_MILESTONES, SEGMENT_FIELDS, POSTURE_WARMUP, POSTURE_DAY_KEYS,
 } from './data.js';
@@ -983,17 +983,16 @@ function lightWorkoutSlot(date, state) {
   return !!day.optional || !(plan.blocks || []).length || /^rest/.test(plan.dayType || '') || plan.intensity === 'Light';
 }
 
-// "I missed a day": push the workout on `start` and every later workout of
-// the same Mon-Sun week forward by one open day. Nothing crosses into next
-// week. Open days are today or later, not fasting days, and without logged
-// training; the first light day absorbs the shift and its session lands on
-// `start`. If the week has no light day left, the last session of the week is
-// the one that ends up on `start` (dropped, when `start` is in the past).
-// `includePast` backdates the shift: unlogged past days of the week count as
-// open too, so a missed day can land on yesterday when that is the day the
-// workout was actually done (logged after the fact).
-export function planWeekShift(start, state, today = todayKey(), { includePast = false } = {}) {
-  const fail = (reason) => ({ ok: false, reason, moves: [], assignments: {}, dropped: null });
+// "I missed a day": the workout on `start` moves to the next open day, that
+// day's workout moves to the one after, and so on through the Mon-Sun week.
+// Open days are any later day of the week (past ones included) that is not a
+// fasting day and has no logged training. The chain stops at the first light
+// day (rest, recovery or optional): its session is skipped, not moved, and the
+// missed day becomes a rest day. If the week has no light day left, the last
+// session of the week is the one dropped.
+export const SHIFT_REST = 'rest';
+export function planWeekShift(start, state) {
+  const fail = (reason) => ({ ok: false, reason, moves: [], assignments: {}, skipped: null });
   if (!start) return fail('Choose a day to shift from.');
   const monday = mondayOfWeek(start);
   const sunday = addDays(monday, 6);
@@ -1004,31 +1003,26 @@ export function planWeekShift(start, state, today = todayKey(), { includePast = 
   if (lightWorkoutSlot(start, state)) return fail('This is a rest or light day, so there is nothing to shift. Shift from the day you missed.');
 
   const slots = [start];
-  const firstOpen = start < today && !includePast ? today : addDays(start, 1);
-  for (let d = firstOpen; d <= sunday; d = addDays(d, 1)) {
-    if (d === start || logged(d) || dayFlags(d, state).fastDay) continue;
+  for (let d = addDays(start, 1); d <= sunday; d = addDays(d, 1)) {
+    if (logged(d) || dayFlags(d, state).fastDay) continue;
     slots.push(d);
   }
   if (slots.length < 2) return fail('No open day is left this week to shift into. Shifts stay inside the current week.');
 
   let end = slots.findIndex((d, i) => i > 0 && lightWorkoutSlot(d, state));
-  const absorbed = end > 0;
-  if (!absorbed) end = slots.length - 1;
+  if (end < 0) end = slots.length - 1;
   const used = slots.slice(0, end + 1);
   const source = used.map((d) => workoutSourceDate(d, state));
   const title = used.map((d) => resolveWorkout(d, state).title);
 
-  const assignments = {};
+  const assignments = { [start]: SHIFT_REST };
   const moves = [];
   for (let i = 1; i < used.length; i++) {
     assignments[used[i]] = source[i - 1];
     moves.push({ from: used[i - 1], to: used[i], title: title[i - 1] });
   }
-  assignments[start] = source[used.length - 1];
-  const last = { from: used[used.length - 1], to: start, title: title[used.length - 1] };
-  const dropped = !absorbed && start < today ? last : null;
-  const backdated = includePast && moves.some((m) => m.to < today);
-  return { ok: true, reason: '', assignments, moves, absorbedBy: absorbed ? last : null, dropped, startInPast: start < today, backdated };
+  const skipped = { from: used[used.length - 1], title: title[used.length - 1] };
+  return { ok: true, reason: '', assignments, moves, skipped };
 }
 
 // ---------- catch-up for missed sessions ----------
@@ -1062,9 +1056,10 @@ export function missedSessions(today, state) {
 }
 
 export function resolveWorkout(key, state) {
-  const sourceDate = workoutSourceDate(key, state);
+  const restShift = workoutShiftSource(key, state) === SHIFT_REST;
+  const sourceDate = restShift ? key : workoutSourceDate(key, state);
   const dow = dowOf(sourceDate);
-  const base = programDay(state, dow);
+  const base = restShift ? REST_DAY : programDay(state, dow);
   let src = base, usingFallback = false;
   if (base.isClassDay) {
     const mode = (state.saturdayMode && state.saturdayMode[key]) || 'class';
