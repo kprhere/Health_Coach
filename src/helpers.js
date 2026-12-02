@@ -983,13 +983,26 @@ function lightWorkoutSlot(date, state) {
   return !!day.optional || !(plan.blocks || []).length || /^rest/.test(plan.dayType || '') || plan.intensity === 'Light';
 }
 
+// Days a shift from `start` may move its workout into: later days of the
+// same week that are not fasting days and have no logged training.
+export function weekShiftTargets(start, state) {
+  const sunday = addDays(mondayOfWeek(start), 6);
+  const sessions = state.workoutSessions || {};
+  const out = [];
+  for (let d = addDays(start, 1); d <= sunday; d = addDays(d, 1)) {
+    if (workoutSessionHasData(sessions[d]) || dayFlags(d, state).fastDay) continue;
+    out.push(d);
+  }
+  return out;
+}
+
 // "I missed a day": push the workout on `start` and every later workout of
 // the same Mon-Sun week forward by one open day. Nothing crosses into next
 // week. Open days are today or later, not fasting days, and without logged
 // training; the first light day absorbs the shift and its session lands on
 // `start`. If the week has no light day left, the last session of the week is
 // the one that ends up on `start` (dropped, when `start` is in the past).
-export function planWeekShift(start, state, today = todayKey()) {
+export function planWeekShift(start, state, today = todayKey(), target = '') {
   const fail = (reason) => ({ ok: false, reason, moves: [], assignments: {}, dropped: null });
   if (!start) return fail('Choose a day to shift from.');
   const monday = mondayOfWeek(start);
@@ -1000,13 +1013,14 @@ export function planWeekShift(start, state, today = todayKey()) {
   if (logged(start)) return fail('This day already has logged workout data, so its workout has been done here. Nothing to shift.');
   if (lightWorkoutSlot(start, state)) return fail('This is a rest or light day, so there is nothing to shift. Shift from the day you missed.');
 
-  const slots = [start];
-  const firstOpen = start < today ? today : addDays(start, 1);
-  for (let d = firstOpen; d <= sunday; d = addDays(d, 1)) {
-    if (d === start || logged(d) || dayFlags(d, state).fastDay) continue;
-    slots.push(d);
-  }
-  if (slots.length < 2) return fail('No open day is left this week to shift into. Shifts stay inside the current week.');
+  // `target` is the day the start workout moves into; by default the first
+  // open day from today on. Every open day after it shifts along too.
+  const targets = weekShiftTargets(start, state);
+  if (!targets.length) return fail('No open day is left this week to shift into. Shifts stay inside the current week.');
+  let into = target;
+  if (!into) into = targets.find((d) => d >= today) || targets[targets.length - 1];
+  if (!targets.includes(into)) return fail('That day cannot take the workout: it is outside this week, a fasting day, or already has logged training.');
+  const slots = [start, ...targets.filter((d) => d >= into)];
 
   let end = slots.findIndex((d, i) => i > 0 && lightWorkoutSlot(d, state));
   const absorbed = end > 0;

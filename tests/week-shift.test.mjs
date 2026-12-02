@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultState, resolveWorkout, planWeekShift, missedSessions, workoutShiftSource } from '../src/helpers.js';
+import { defaultState, resolveWorkout, planWeekShift, weekShiftTargets, missedSessions, workoutShiftSource } from '../src/helpers.js';
 
 // Default week: Mon Upper A, Tue Lower A, Wed Core + Recovery (light),
 // Thu Lower B, Fri Upper B, Sat BodyBalance (optional), Sun Weekend Extra.
@@ -68,4 +68,24 @@ test('a shift starting today pushes today to tomorrow and the Saturday optional 
   assert.equal(title(FRI, s), 'Lower B: Hinge + Glutes');
   assert.equal(title(SAT, s), 'Upper Body B');
   assert.equal(title(THU, s), 'BodyBalance');
+});
+
+test('a chosen target day: Monday moves to Tuesday even when today is Wednesday', () => {
+  const s = defaultState();
+  const shift = planWeekShift(MON, s, WED, TUE);
+  assert.equal(shift.ok, true);
+  apply(s, shift);
+  assert.equal(title(TUE, s), 'Upper Body A');
+  assert.equal(title(WED, s), 'Lower A: Squat + Quads');
+  assert.equal(title(MON, s), 'Core + Recovery');
+  assert.equal(title(THU, s), 'Lower B: Hinge + Glutes');
+});
+
+test('target days exclude logged and out-of-week days, and a bad target is refused', () => {
+  const s = defaultState();
+  s.workoutSessions[TUE] = logged;
+  assert.ok(!weekShiftTargets(MON, s).includes(TUE));
+  assert.equal(weekShiftTargets(MON, s).at(-1), SUN);
+  assert.equal(planWeekShift(MON, s, WED, TUE).ok, false);
+  assert.equal(planWeekShift(MON, s, WED, '2026-12-07').ok, false);
 });
