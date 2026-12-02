@@ -45,6 +45,7 @@ export function defaultState() {
     saturdayMode: {},    // key -> 'class' | 'fallback'
     dayOverrides: {},    // key -> 'veg' | 'noMoon' (nutrition only; workout stays scheduled)
     workoutSwaps: {},    // key -> paired date key (two-way workout-only swap)
+    workoutShifts: {},   // key -> source date key (one-way, within one Mon-Sun week; overrides swaps)
     activity: {},        // key -> { badminton:bool, swim:bool }
     restartWeights: {},  // exerciseName -> { old:'', pct:70 }
     customExercises: {}, // exerciseName -> user-owned machine metadata (cloud-synced)
@@ -646,7 +647,7 @@ export function mergeSyncedState(localState, remoteState) {
 
   // User-owned maps are additive. Never let a cloud snapshot remove something
   // that still exists on this device.
-  for (const key of ['saturdayMode', 'dayOverrides', 'workoutSwaps', 'restartWeights', 'customExercises', 'exerciseNotes', 'missedDismissed']) {
+  for (const key of ['saturdayMode', 'dayOverrides', 'workoutSwaps', 'workoutShifts', 'restartWeights', 'customExercises', 'exerciseNotes', 'missedDismissed']) {
     const cloudMap = remote[key] && typeof remote[key] === 'object' ? remote[key] : {};
     out[key] = { ...cloudMap, ...(local[key] || {}) };
   }
@@ -954,6 +955,78 @@ export function workoutSwapPartner(key, state) {
   return typeof partner === 'string' && partner !== key ? partner : '';
 }
 
+// A week shift stores, for each date it touched, which date's scheduled
+// workout now runs there. It can point a date back at itself, which is how a
+// shift overrides an older pairwise swap on that date.
+export function workoutShiftSource(key, state) {
+  const src = state && state.workoutShifts && state.workoutShifts[key];
+  return typeof src === 'string' && src ? src : '';
+}
+
+export function workoutSourceDate(key, state) {
+  return workoutShiftSource(key, state) || workoutSwapPartner(key, state) || key;
+}
+
+export const mondayOfWeek = (key) => addDays(key, -((dowOf(key) + 6) % 7));
+
+export function weekHasShift(key, state) {
+  const monday = mondayOfWeek(key);
+  return Array.from({ length: 7 }, (_, i) => addDays(monday, i)).some((d) => !!workoutShiftSource(d, state));
+}
+
+// A rest, recovery or optional session. A shift ends on the first one of
+// these: that light day gives up its slot, so the week keeps the same number
+// of hard sessions instead of pushing one into next week.
+function lightWorkoutSlot(date, state) {
+  const plan = resolveWorkout(date, state);
+  const day = programDay(state, dowOf(plan.sourceDate));
+  return !!day.optional || !(plan.blocks || []).length || /^rest/.test(plan.dayType || '') || plan.intensity === 'Light';
+}
+
+// "I missed a day": push the workout on `start` and every later workout of
+// the same Mon-Sun week forward by one open day. Nothing crosses into next
+// week. Open days are today or later, not fasting days, and without logged
+// training; the first light day absorbs the shift and its session lands on
+// `start`. If the week has no light day left, the last session of the week is
+// the one that ends up on `start` (dropped, when `start` is in the past).
+export function planWeekShift(start, state, today = todayKey()) {
+  const fail = (reason) => ({ ok: false, reason, moves: [], assignments: {}, dropped: null });
+  if (!start) return fail('Choose a day to shift from.');
+  const monday = mondayOfWeek(start);
+  const sunday = addDays(monday, 6);
+  const sessions = state.workoutSessions || {};
+  const logged = (d) => workoutSessionHasData(sessions[d]);
+  if (start === sunday) return fail('Sunday is the last day of the week, so there is no later day to shift into.');
+  if (logged(start)) return fail('This day already has logged workout data, so its workout has been done here. Nothing to shift.');
+  if (lightWorkoutSlot(start, state)) return fail('This is a rest or light day, so there is nothing to shift. Shift from the day you missed.');
+
+  const slots = [start];
+  const firstOpen = start < today ? today : addDays(start, 1);
+  for (let d = firstOpen; d <= sunday; d = addDays(d, 1)) {
+    if (d === start || logged(d) || dayFlags(d, state).fastDay) continue;
+    slots.push(d);
+  }
+  if (slots.length < 2) return fail('No open day is left this week to shift into. Shifts stay inside the current week.');
+
+  let end = slots.findIndex((d, i) => i > 0 && lightWorkoutSlot(d, state));
+  const absorbed = end > 0;
+  if (!absorbed) end = slots.length - 1;
+  const used = slots.slice(0, end + 1);
+  const source = used.map((d) => workoutSourceDate(d, state));
+  const title = used.map((d) => resolveWorkout(d, state).title);
+
+  const assignments = {};
+  const moves = [];
+  for (let i = 1; i < used.length; i++) {
+    assignments[used[i]] = source[i - 1];
+    moves.push({ from: used[i - 1], to: used[i], title: title[i - 1] });
+  }
+  assignments[start] = source[used.length - 1];
+  const last = { from: used[used.length - 1], to: start, title: title[used.length - 1] };
+  const dropped = !absorbed && start < today ? last : null;
+  return { ok: true, reason: '', assignments, moves, absorbedBy: absorbed ? last : null, dropped, startInPast: start < today };
+}
+
 // ---------- catch-up for missed sessions ----------
 // Required sessions earlier this week (Monday up to yesterday) that were not
 // logged and are not already swapped. Shown on Train as "do it today": one
@@ -966,7 +1039,7 @@ export function missedSessions(today, state) {
   const daysSinceMonday = (dow + 6) % 7;
   if (daysSinceMonday === 0) return [];
   if (workoutSessionHasData(state.workoutSessions && state.workoutSessions[today])) return [];
-  if (workoutSwapPartner(today, state)) return [];
+  if (workoutSwapPartner(today, state) || workoutShiftSource(today, state)) return [];
   const dismissed = state.missedDismissed || {};
   const out = [];
   for (let back = daysSinceMonday; back >= 1; back--) {
@@ -976,7 +1049,7 @@ export function missedSessions(today, state) {
     // Recovery on Wednesday) is never offered: swapping it in turned a
     // Thursday leg day into a rest day (2026-11-19).
     if (day.optional || !(day.blocks || []).length || /^rest/.test(day.dayType || '')) continue;
-    if (dismissed[date] || workoutSwapPartner(date, state)) continue;
+    if (dismissed[date] || workoutSwapPartner(date, state) || workoutShiftSource(date, state)) continue;
     if (workoutSessionHasData(state.workoutSessions && state.workoutSessions[date])) continue;
     out.push({ date, title: day.title, key: day.key });
   }
@@ -985,7 +1058,7 @@ export function missedSessions(today, state) {
 }
 
 export function resolveWorkout(key, state) {
-  const sourceDate = workoutSwapPartner(key, state) || key;
+  const sourceDate = workoutSourceDate(key, state);
   const dow = dowOf(sourceDate);
   const base = programDay(state, dow);
   let src = base, usingFallback = false;
