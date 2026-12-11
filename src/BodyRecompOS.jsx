@@ -48,6 +48,7 @@ import { stampChanges } from './syncMerge.js';
 import { ProgressPhotos } from './ProgressPhotos.jsx';
 import { MuscleMap, RangeToggle } from './MuscleMap.jsx';
 import { getSyncSecret, setSyncSecret, mirrorSyncUrl, restoreSyncCredentials, requestPersistentStorage } from './secretStore.js';
+import { scrollAppToTop } from './viewportGuard.js';
 
 // The sync passphrase lives on-device only, outside app state, so it never
 // ends up in an exported JSON backup. secretStore.js keeps it alive through
@@ -2242,7 +2243,7 @@ export default function BodyRecompOS() {
     if (stamped !== state) { setState(stamped); return; }
     saveState(state);
   }, [state]);
-  useEffect(() => { window.scrollTo(0, 0); }, [tab]);
+  useEffect(() => { scrollAppToTop(); }, [tab]);
 
   // Apple Health sync: a Shortcut opens #health?steps=..&sleep=.. etc.
   // Read them on initial launch and on later hash changes. iOS may reuse an
