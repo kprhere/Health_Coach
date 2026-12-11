@@ -11,7 +11,10 @@
 //      the fields being filled in).
 //   2. When the keyboard closes, scroll the page 1px and back. A real scroll is
 //      what makes iOS restore the full layout height.
-//   3. Safety net: whenever the visible screen bottom is lower than the layout
+//   3. Phone app shell (iOS 26): the page itself never scrolls, .app-body does
+//      (see styles.css). When the keyboard closes, put the document back at 0
+//      and nudge the inner scroller instead of the window.
+//   4. Safety net: whenever the visible screen bottom is lower than the layout
 //      bottom, move the nav down by the difference (--nav-lift). In the
 //      full-screen Home Screen app the visible bottom is the physical screen.
 
@@ -53,6 +56,22 @@ function standaloneScreenHeight(win) {
   return win.innerWidth > win.innerHeight * 1.2 ? short : long;
 }
 
+// The element that scrolls on phones (styles.css app shell), or null when the
+// page scrolls normally (desktop, or before the app has rendered).
+export function appScroller(win = window, doc = document) {
+  const el = doc.querySelector && doc.querySelector('.app-body');
+  if (!el || !win.getComputedStyle) return null;
+  const oy = win.getComputedStyle(el).overflowY;
+  return oy === 'auto' || oy === 'scroll' ? el : null;
+}
+
+// Scroll the app back to the top on whichever element actually scrolls.
+export function scrollAppToTop(win = window, doc = document) {
+  const shell = appScroller(win, doc);
+  if (shell) shell.scrollTop = 0;
+  win.scrollTo(0, 0);
+}
+
 export function installViewportGuard(win = window, doc = document) {
   const root = doc.documentElement;
   let typing = false;
@@ -67,6 +86,9 @@ export function installViewportGuard(win = window, doc = document) {
       typing,
     });
     root.style.setProperty('--nav-lift', `${lift}px`);
+    // In the phone shell the document should never sit scrolled; if iOS left
+    // it panned after the keyboard, pinned elements drift. Put it back.
+    if (!typing && (win.scrollY || win.scrollX) && appScroller(win, doc)) win.scrollTo(0, 0);
   };
   const schedule = () => {
     if (frame) return;
@@ -75,6 +97,17 @@ export function installViewportGuard(win = window, doc = document) {
   };
 
   const relayout = () => {
+    const shell = appScroller(win, doc);
+    if (shell) {
+      // iOS may have panned the document to show the field; undo that, then
+      // scroll the inner area 1px and back so iOS redoes the layout.
+      if (win.scrollY || win.scrollX) win.scrollTo(0, 0);
+      const top = shell.scrollTop;
+      const max = Math.max(0, shell.scrollHeight - shell.clientHeight);
+      shell.scrollTop = top < max ? top + 1 : Math.max(0, top - 1);
+      win.requestAnimationFrame(() => { shell.scrollTop = top; if (win.scrollY) win.scrollTo(0, 0); schedule(); });
+      return;
+    }
     // Scroll 1px and back so iOS recomputes the layout height.
     const y = win.scrollY;
     const maxY = Math.max(0, doc.documentElement.scrollHeight - win.innerHeight);

@@ -1389,3 +1389,32 @@ html.kb-open .bottom-nav { display: none; }
 .bench-fix-row { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; font-size: 12px; align-items: baseline; }
 .bench-fix-row .mono { overflow-wrap: anywhere; }
 .tag-missed { font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; padding: 2px 4px; border-radius: 5px; color: var(--amber); background: rgba(240, 180, 60, 0.14); }
+
+/* ============================================================
+   Phone/tablet app shell (iOS 26 fixed-nav fix)
+   On iOS 26 the Home Screen app keeps a stale viewport offset after the
+   keyboard closes, so anything pinned with position: fixed floats mid-screen
+   (WebKit 297779). Seen again 2026-12-11 on Train. The page itself no longer
+   scrolls here: .app-body is the scroller and the document stays at 0, which
+   leaves iOS nothing to get wrong. Desktop keeps normal page scrolling.
+   ============================================================ */
+@media (max-width: 1023px) {
+  html, body {
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+  }
+  .app-body {
+    position: fixed;
+    inset: 0;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+}

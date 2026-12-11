@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { navLift, typesKeyboard, installViewportGuard } from '../src/viewportGuard.js';
+import { navLift, typesKeyboard, installViewportGuard, appScroller, scrollAppToTop } from '../src/viewportGuard.js';
 
 // iPhone 15 Pro: 852 px tall. With the keyboard open iOS shrinks the layout
 // to about 516 px; the bug leaves it there after the keyboard closes.
@@ -109,4 +109,59 @@ test('returning to the app re-checks the layout', () => {
   p.win.innerHeight = STUCK;
   p.fire(p.docListeners, 'visibilitychange');
   assert.equal(p.style.get('--nav-lift'), `${SCREEN - STUCK}px`);
+});
+
+// iOS 26: the phone shell scrolls .app-body, not the page. After the keyboard
+// closes iOS can leave the document panned, which drags pinned elements
+// mid-screen (2026-12-11, Train). The guard must put the document back at 0
+// and keep the user's place in the inner scroller.
+function withShell(p, { overflowY = 'auto' } = {}) {
+  const shell = { scrollTop: 900, scrollHeight: 4000, clientHeight: SCREEN };
+  p.doc.querySelector = (sel) => (sel === '.app-body' ? shell : null);
+  p.win.getComputedStyle = () => ({ overflowY });
+  p.win.scrollTo = (x, y) => { p.scrolls.push([x, y]); p.win.scrollY = y; p.win.scrollX = x; };
+  return shell;
+}
+
+test('phone shell: closing the keyboard un-pans the document and keeps the inner scroll spot', () => {
+  const p = fakeIphone();
+  const shell = withShell(p);
+  p.win.scrollY = 0;
+  installViewportGuard(p.win, p.doc);
+
+  const field = { tagName: 'INPUT', type: 'text' };
+  p.doc.activeElement = field;
+  p.fire(p.docListeners, 'focusin', { target: field });
+  p.win.scrollY = 310; // iOS pans the page to show the field
+
+  p.doc.activeElement = null;
+  p.fire(p.docListeners, 'focusout');
+  p.runTimers();
+  assert.equal(p.win.scrollY, 0, 'document back at the top, so the nav sits on the bottom');
+  assert.equal(shell.scrollTop, 900, 'inner scroll position kept');
+});
+
+test('phone shell: a stray page pan outside typing is corrected on the next viewport change', () => {
+  const p = fakeIphone();
+  withShell(p);
+  p.win.scrollY = 0;
+  installViewportGuard(p.win, p.doc);
+  p.win.scrollY = 120;
+  p.fire(p.vvListeners, 'resize');
+  assert.equal(p.win.scrollY, 0);
+});
+
+test('desktop (page scrolls normally): no shell, tab change scrolls the window', () => {
+  const p = fakeIphone();
+  withShell(p, { overflowY: 'visible' });
+  assert.equal(appScroller(p.win, p.doc), null);
+  scrollAppToTop(p.win, p.doc);
+  assert.deepEqual(p.scrolls.at(-1), [0, 0]);
+});
+
+test('phone shell: tab change scrolls the inner area to the top', () => {
+  const p = fakeIphone();
+  const shell = withShell(p);
+  scrollAppToTop(p.win, p.doc);
+  assert.equal(shell.scrollTop, 0);
 });
