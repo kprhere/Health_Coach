@@ -208,7 +208,7 @@ export const EXERCISES = {
 
   // ---- Calves ----
   'Standing Calf Raise': X('Calves', '-', 'Machine', 'Beginner', 'Calf mass (gastroc)', 'Leg Press Calf Raise', 'Standing Calf Machine', 'Full stretch bottom, pause top', 'Bouncing with short range'),
-  'Seated Calf Raise': X('Calves', '-', 'Machine', 'Beginner', 'Soleus development', 'Standing Calf Raise', 'Seated Calf Machine', 'Slow tempo, squeeze at top', 'Half reps and speed'),
+  'Seated Calf Raise': X('Calves', '-', 'Machine', 'Beginner', 'Soleus development', 'Standing Calf Raise', 'Seated Calf Machine (starts 60 lb)', 'Slow tempo, pause in the bottom stretch, rise smoothly', 'Holding a hard squeeze at the top, which sets off cramps'),
   'Leg Press Calf Raise': X('Calves', '-', 'Machine', 'Beginner', 'Calves via leg press', 'Standing Calf Raise', 'Hammer Strength Leg Press toes', 'Push through balls of feet, big stretch', 'Locking knees hard'),
 
   // ---- Core ----
@@ -412,9 +412,7 @@ export const PROGRAM = {
           { name: 'Seated Leg Curl', targetReps: '10-12', targetRpe: 9 },
           { name: 'Hip Adduction', targetReps: '12-15', targetRpe: 8 },
         ], 'Neighbouring seated machines, different muscles: no rest between, 60s after each round'),
-        dropset('Seated Calf Raise', 2, 12, 15, 10, 45, '2-1-2', [
-          { label: 'Drop 1 (-20%)', targetReps: 'to failure' },
-        ], 'Top set about 1 rep shy, then strip the weight once'),
+        single('Seated Calf Raise', 3, 12, 15, 8, 75, '2-0-2', 'Pause 1s in the bottom stretch, no hard squeeze at the top. Stretch calves between sets. Cuts cramping'),
         superset('Lateral + Rear Delt', 3, 60, [
           { name: 'Arsenal Standing Lateral Raise', targetReps: '15-20', targetRpe: 9 },
           { name: 'Rear Delt Fly', targetReps: '15-20', targetRpe: 9 },
