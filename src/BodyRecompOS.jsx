@@ -2168,7 +2168,7 @@ function MoreTab({ ctx }) {
             </button>
             <div className="field"><label>Program start date</label><input className="input" type="date" value={s.settings.programStartDate || ''} onChange={(e) => ctx.setSetting('programStartDate', e.target.value)} /></div>
             <div className="field"><label>Restart phase start date</label><input className="input" type="date" value={s.settings.restartPhaseStartDate || ''} onChange={(e) => ctx.setSetting('restartPhaseStartDate', e.target.value)} /></div>
-            <div className="field-row cols-3">
+            <div className={`field-row ${s.settings.restartLoadEnabled ? 'cols-3' : 'cols-2'}`}>
               <div className="field"><label>Next body scan date</label><input className="input" type="date" value={s.settings.nextBodyScanDate || ''} onChange={(e) => ctx.setSetting('nextBodyScanDate', e.target.value)} /></div>
               <div className="field"><label>Scan every (days)</label><input className="input mono" inputMode="numeric" value={s.settings.scanFrequencyDays} onChange={(e) => ctx.setSetting('scanFrequencyDays', parseInt(e.target.value, 10) || 30)} /></div>
               {s.settings.restartLoadEnabled ? <div className="field"><label>Restart load %</label><input className="input mono" inputMode="numeric" value={s.settings.defaultRestartLoadPercent} onChange={(e) => ctx.setSetting('defaultRestartLoadPercent', parseFloat(e.target.value) || 0)} /></div> : null}

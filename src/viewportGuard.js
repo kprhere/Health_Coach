@@ -60,6 +60,13 @@ export function installViewportGuard(win = window, doc = document) {
 
   const apply = () => {
     frame = 0;
+    const screenH = standaloneScreenHeight(win);
+    if (screenH > 0) {
+      root.classList.add('standalone');
+      root.style.setProperty('--screen-h', `${screenH}px`);
+    } else {
+      root.classList.remove('standalone');
+    }
     const lift = navLift({
       layoutHeight: win.innerHeight,
       vv: win.visualViewport || null,
@@ -104,6 +111,7 @@ export function installViewportGuard(win = window, doc = document) {
     win.visualViewport.addEventListener('scroll', schedule);
   }
   win.addEventListener('resize', schedule);
+  win.addEventListener('scroll', schedule, { passive: true });
   win.addEventListener('orientationchange', () => win.setTimeout(schedule, 300));
   win.addEventListener('pageshow', schedule);
   doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { relayout(); } });

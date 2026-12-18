@@ -80,7 +80,7 @@ test('weekdays carry the whole plan: legs split Tue squat / Thu hinge, weekends 
   assert.equal(day(2).blocks[0].name, 'Back Squat');
   assert.equal(day(4).blocks[0].name, 'Romanian Deadlift');
   for (const lift of ['Back Squat', 'Hammer Strength Leg Press', 'Bulgarian Split Squat', 'Leg Extension', 'Standing Calf Raise']) assert.ok(names(2).includes(lift), `${lift} on Tuesday`);
-  for (const lift of ['Romanian Deadlift', 'Hip Thrust', 'Seated Leg Curl', 'Seated Calf Raise']) assert.ok(names(4).includes(lift), `${lift} on Thursday`);
+  for (const lift of ['Romanian Deadlift', 'Hammer Strength Glute Drive', 'Seated Leg Curl', 'Seated Calf Raise']) assert.ok(names(4).includes(lift), `${lift} on Thursday`);
   // Neither leg day is the old 80-minute marathon: at most 7 blocks each.
   assert.ok(day(2).blocks.length <= 7 && day(4).blocks.length <= 7);
   // Side delts still three days a week (Mon, Thu, Fri).

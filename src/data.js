@@ -261,8 +261,9 @@ export const EXERCISES = {
   'Hammer Strength Bench Press': X('Chest', 'Triceps, Front Delts', 'Hammer Strength', 'Beginner', 'Heavy chest press with fixed path', 'Barbell Bench Press', 'Hammer Strength Bench Press', 'Iso handles, full stretch and squeeze', 'Half reps and shrugging'),
   'Hammer Strength Incline Press': X('Upper Chest', 'Front Delts, Triceps', 'Hammer Strength', 'Beginner', 'Upper chest with iso handles', 'Incline Dumbbell Press', 'Hammer Strength Incline Press', 'Drive up and slightly in', 'Bench angle too steep'),
   'Hammer Strength High Row': X('Lats', 'Biceps, Rear Delts', 'Hammer Strength', 'Beginner', 'Lat width with support', 'Lat Pulldown', 'Hammer Strength High Row', 'Pull to lower ribs, drive elbows down', 'Rowing with the lower back'),
-  'Hammer Strength Row': X('Mid Back', 'Lats, Biceps', 'Hammer Strength', 'Beginner', 'Chest-supported back thickness', 'Chest Supported Row', 'Hammer Strength Row', 'Chest on pad, squeeze blades', 'Heaving the weight'),
+  'Hammer Strength Row': X('Mid Back', 'Lats, Biceps', 'Hammer Strength', 'Beginner', 'Chest-supported back thickness', 'Chest Supported Row', 'Hammer Strength Iso-Lateral Row (starts 12 lb)', 'Chest on pad, squeeze blades', 'Heaving the weight'),
   'Hammer Strength Iso Shoulder Press': X('Front Delts', 'Triceps', 'Hammer Strength', 'Beginner', 'Iso-lateral shoulder pressing', 'Dumbbell Shoulder Press', 'Hammer Strength Iso Shoulder Press', 'Press without slamming lockout', 'Seat too low, wrists bent'),
+  'Hammer Strength Glute Drive': X('Glutes', 'Hamstrings', 'Hammer Strength', 'Beginner', 'Loaded hip thrust with no bar setup', 'Hip Thrust', 'Hammer Strength Glute Drive', 'Belt across hips, chin tucked, drive up and hold 1s at lockout', 'Arching the lower back to finish the rep'),
   'Hammer Strength Leg Press': X('Quads, Glutes', 'Hamstrings', 'Hammer Strength', 'Beginner', 'Heavy legs, low-back safe', 'Leg Press', 'Hammer Strength Leg Press', 'Full depth, push mid-foot', 'Letting hips tuck under'),
   'Arsenal Standing Lateral Raise': X('Side Delts', '-', 'Arsenal', 'Beginner', 'Loaded standing side delts', 'Lateral Raise', 'Arsenal Standing Lateral Raise', 'Lead with elbows, controlled', 'Swinging with the torso'),
   'Arsenal Laying Pec Fly': X('Chest', 'Front Delts', 'Arsenal', 'Beginner', 'Chest isolation and stretch', 'Pec Deck', 'Arsenal Laying Pec Fly', 'Slight elbow bend, squeeze midline', 'Turning it into a press'),
@@ -406,7 +407,7 @@ export const PROGRAM = {
       key: 'lowerHinge', title: 'Lower B: Hinge + Glutes', focus: 'Strength + Hypertrophy', dayType: 'training', intensity: 'Hard',
       blocks: [
         single('Romanian Deadlift', 4, 6, 8, 8, 180, '3-1-1', 'Heavy main lift for the back of the legs. Add 5-10 lb when all sets hit 8'),
-        single('Hip Thrust', 3, 8, 12, 8, 120, '2-1-2', 'Glutes, full lockout squeeze'),
+        single('Hammer Strength Glute Drive', 3, 8, 12, 8, 120, '2-1-2', 'Glutes, full lockout squeeze. Lever starts at 45 lb; log plates only'),
         superset('Leg Curl + Adduction', 3, 60, [
           { name: 'Seated Leg Curl', targetReps: '10-12', targetRpe: 9 },
           { name: 'Hip Adduction', targetReps: '12-15', targetRpe: 8 },

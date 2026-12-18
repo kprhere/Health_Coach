@@ -95,7 +95,6 @@ function mergeState(base, incoming) {
 const MIGRATIONS = {
   2: (state) => {
     const migrated = mergeState(defaultState(), state);
-    if (!migrated.settings.nextBodyScanDate) migrated.settings.nextBodyScanDate = '2026-08-31';
     if (!state.settings || state.settings.scanFrequencyDays === undefined || state.settings.scanFrequencyDays === 30) {
       migrated.settings.scanFrequencyDays = 14;
     }
@@ -1941,6 +1940,16 @@ export function nextSetToFill(sets = []) {
 
 // Plate-loaded machines (most Hammer Strength and Arsenal stations) take
 // plates but have no bar to count. Selectorized pin-stack machines do not.
+// Starting resistance printed on each Hammer Strength sticker (lever arm with
+// no plates). Shown in the plate loader; logs still count plates only.
+export const MACHINE_START_LB = {
+  'Hammer Strength Row': 12,
+  'Hammer Strength Iso Row': 12,
+  'Hammer Strength Iso-Lateral Row': 12,
+  'Hammer Strength Glute Drive': 45,
+};
+export function machineStartLb(name = '') { return MACHINE_START_LB[name] ?? null; }
+
 export function loadingKind(name = '', equipment = '') {
   const text = `${equipment} ${name}`;
   if (/smith/i.test(text)) return 'smith';
@@ -2287,9 +2296,14 @@ export function programCalendar(state) {
   const today = todayKey();
   const pDays = Math.max(0, daysBetween(progStart, today));
   const rDays = Math.max(0, daysBetween(restartStart, today));
-  const manual = st.nextBodyScanDate || st.nextScanDate || '';
+  const rawManual = st.nextBodyScanDate || st.nextScanDate || '';
+  // A manual date that has already passed is stale (it used to show "-108
+  // days"). Ignore it and fall back to the auto date.
+  const manual = rawManual && rawManual >= today ? rawManual : '';
   const last = latestScan(state);
-  const autoNext = last ? addDays(last.date, freq) : addDays(progStart, freq);
+  let autoNext = last ? addDays(last.date, freq) : addDays(progStart, freq);
+  // A missed scan rolls forward to the next slot on the same cycle, never past.
+  if (autoNext < today) autoNext = addDays(autoNext, Math.ceil(daysBetween(autoNext, today) / freq) * freq);
   const nextScan = manual || autoNext;
   return {
     today,

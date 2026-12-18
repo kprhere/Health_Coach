@@ -12,7 +12,7 @@ import {
   makeSet, makeCell, cellDone, roundDone, getLastSession, getBestPerformance,
   getNextTarget, rxForExercise, e1rm, restartSuggestion, exerciseMeta, exerciseNames,
   duplicateLastSet, recommendedCustomAlternates,
-  isTimedExercise, plateBreakdown, totalFromOneSide, nextSetToFill, loadingKind, PLATE_OPTIONS, platesOf,
+  isTimedExercise, plateBreakdown, totalFromOneSide, nextSetToFill, loadingKind, machineStartLb, PLATE_OPTIONS, platesOf,
   suggestedReplacements, searchExercises, exerciseLibrary, finishEntry, reopenEntry,
 } from './helpers.js';
 import { RestTimer } from './components.jsx';
@@ -282,7 +282,7 @@ function PlateCalculator({ name, kind, initialWeight = '', sets = [], onUse, pla
                   : <><span className="faint">{fmtLb(Number(sideWeight))} × 2{Number(base) > 0 ? ` + ${fmtLb(Number(base))}` : ''} =</span> <b>{fmtLb(loaded.total)} lb</b></>}
                 <button className="btn xs primary" disabled={loaded.total === null} onClick={use}>{useLabel}</button>
               </div>
-              <div className="hint">{BASE_HINT[kind]}</div>
+              <div className="hint">{BASE_HINT[kind]}{kind === 'machine' && machineStartLb(name) !== null ? ` Machine sticker says start ${machineStartLb(name)} lb; enter it above only if you want totals to include it.` : ''}</div>
             </>
           ) : (
             <>
