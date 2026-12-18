@@ -1947,6 +1947,7 @@ export const MACHINE_START_LB = {
   'Hammer Strength Iso Row': 12,
   'Hammer Strength Iso-Lateral Row': 12,
   'Hammer Strength Glute Drive': 45,
+  'Seated Calf Raise': 60,
 };
 export function machineStartLb(name = '') { return MACHINE_START_LB[name] ?? null; }
 
@@ -1955,6 +1956,7 @@ export function loadingKind(name = '', equipment = '') {
   if (/smith/i.test(text)) return 'smith';
   if (/barbell/i.test(text)) return 'barbell';
   if (/hammer strength|arsenal|plate/i.test(text)) return 'machine';
+  if (MACHINE_START_LB[name] != null) return 'machine';
   return null;
 }
 

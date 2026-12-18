@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultState, programCalendar, todayKey, addDays, machineStartLb } from '../src/helpers.js';
+import { defaultState, programCalendar, todayKey, addDays, machineStartLb, loadingKind } from '../src/helpers.js';
 
 test('a past manual scan date is ignored, never a negative countdown', () => {
   const s = defaultState();
@@ -22,4 +22,9 @@ test('Hammer Strength sticker start weights', () => {
   assert.equal(machineStartLb('Hammer Strength Row'), 12);
   assert.equal(machineStartLb('Hammer Strength Glute Drive'), 45);
   assert.equal(machineStartLb('Leg Press'), null);
+});
+
+test('Seated Calf Raise is plate-loaded with a 60 lb start', () => {
+  assert.equal(machineStartLb('Seated Calf Raise'), 60);
+  assert.equal(loadingKind('Seated Calf Raise', 'Machine'), 'machine');
 });
