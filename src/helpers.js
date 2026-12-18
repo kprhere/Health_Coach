@@ -14,7 +14,7 @@ export { nutritionProfile };
 
 export const PROGRAM_START = '2026-07-08'; // start of the current fat-loss phase (latest scan)
 export const PHASE_NAME = 'Fat Loss Phase 1';
-export const STATE_VERSION = 17;
+export const STATE_VERSION = 18;
 
 // ---------- date utils ----------
 export const pad = (n) => String(n).padStart(2, '0');
@@ -466,6 +466,27 @@ const MIGRATIONS = {
       });
     });
     return { ...migrated, version: 17 };
+  },
+  18: (state) => {
+    // 2026-12-18: Thursday Hip Thrust becomes the Hammer Strength Glute Drive,
+    // and Seated Calf Raise drops the to-failure drop set for 3 straight sets
+    // with a bottom pause (it was cramping). The saved program copy is synced
+    // to the new template. Logs are untouched.
+    const migrated = mergeState(defaultState(), state);
+    const days = (migrated.program && migrated.program.days) || {};
+    const day = days[4];
+    const tpl = PROGRAM.days[4].blocks;
+    if (day && Array.isArray(day.blocks)) {
+      day.blocks = day.blocks.map((b) => {
+        if (!b) return b;
+        if (b.name === 'Hip Thrust') return clone(tpl.find((t) => t.name === 'Hammer Strength Glute Drive'));
+        if (b.name === 'Seated Calf Raise' && b.blockType === 'dropset') return clone(tpl.find((t) => t.name === 'Seated Calf Raise'));
+        return b;
+      });
+    }
+    const notes = migrated.exerciseNotes;
+    if (notes && notes['Hip Thrust'] != null && notes['Hammer Strength Glute Drive'] == null) notes['Hammer Strength Glute Drive'] = clone(notes['Hip Thrust']);
+    return { ...migrated, version: 18 };
   },
 };
 

@@ -28,3 +28,18 @@ test('Seated Calf Raise is plate-loaded with a 60 lb start', () => {
   assert.equal(machineStartLb('Seated Calf Raise'), 60);
   assert.equal(loadingKind('Seated Calf Raise', 'Machine'), 'machine');
 });
+
+test('v18 migration moves a saved Thursday to Glute Drive and straight-set calves', async () => {
+  const { migrateState, clone } = await import('../src/helpers.js');
+  const s = clone(defaultState());
+  s.version = 17;
+  const d4 = s.program.days[4];
+  const gi = d4.blocks.findIndex((b) => b.name === 'Hammer Strength Glute Drive');
+  d4.blocks[gi] = { ...d4.blocks[gi], name: 'Hip Thrust', exercises: [{ ...d4.blocks[gi].exercises[0], name: 'Hip Thrust' }] };
+  const ci = d4.blocks.findIndex((b) => b.name === 'Seated Calf Raise');
+  d4.blocks[ci] = { ...d4.blocks[ci], blockType: 'dropset' };
+  const out = migrateState(s).program.days[4].blocks;
+  assert.ok(out.some((b) => b.name === 'Hammer Strength Glute Drive'));
+  assert.ok(!out.some((b) => b.name === 'Hip Thrust'));
+  assert.notEqual(out.find((b) => b.name === 'Seated Calf Raise').blockType, 'dropset');
+});
