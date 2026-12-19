@@ -189,7 +189,7 @@ test('Chest-Assisted Dip is a chest machine movement in the current Upper B plan
 test('replace-with search matches name, muscle and equipment, every word must match', async () => {
   const { searchExercises, suggestedReplacements, defaultState } = await import('../src/helpers.js');
   const state = defaultState();
-  assert.deepEqual(searchExercises('hammer row', state), ['Hammer Strength High Row', 'Hammer Strength Row']);
+  assert.deepEqual(searchExercises('hammer row', state), ['Hammer Strength High Row', 'Hammer Strength Iso-Lateral Low Row', 'Hammer Strength Iso-Lateral Row', 'Hammer Strength Row']);
   assert.equal(searchExercises('lat', state)[0], 'Lat Pulldown');
   // Main-muscle matches rank above exercises that only list it as secondary.
   const triceps = searchExercises('triceps', state, 'Close Grip Bench');
