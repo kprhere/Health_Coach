@@ -14,7 +14,7 @@ export { nutritionProfile };
 
 export const PROGRAM_START = '2026-07-08'; // start of the current fat-loss phase (latest scan)
 export const PHASE_NAME = 'Fat Loss Phase 1';
-export const STATE_VERSION = 18;
+export const STATE_VERSION = 19;
 
 // ---------- date utils ----------
 export const pad = (n) => String(n).padStart(2, '0');
@@ -487,6 +487,26 @@ const MIGRATIONS = {
     const notes = migrated.exerciseNotes;
     if (notes && notes['Hip Thrust'] != null && notes['Hammer Strength Glute Drive'] == null) notes['Hammer Strength Glute Drive'] = clone(notes['Hip Thrust']);
     return { ...migrated, version: 18 };
+  },
+  19: (state) => {
+    // 2026-12-19: totals on machines with a known sticker start now include
+    // that start. Past plates-only logs get the start added once so history
+    // and coach targets stay comparable. Each changed entry keeps its old
+    // weights in entry.startFix.
+    const migrated = mergeState(defaultState(), state);
+    Object.values(migrated.workoutSessions || {}).forEach((session) => {
+      Object.values((session && session.entries) || {}).forEach((entry) => {
+        if (!entry || entry.startFix || !Array.isArray(entry.sets)) return;
+        const start = MACHINE_START_LB[entry.replacedWith || entry.exName];
+        if (!start) return;
+        entry.startFix = { start, weights: entry.sets.map((set) => set.weight) };
+        entry.sets.forEach((set) => {
+          const w = parseFloat(set.weight);
+          if (hasEnteredValue(set.weight) && Number.isFinite(w) && w >= 0) set.weight = String(Math.round((w + start) * 100) / 100);
+        });
+      });
+    });
+    return { ...migrated, version: 19 };
   },
 };
 

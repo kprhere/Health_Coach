@@ -209,8 +209,13 @@ const BASE_HINT = {
 };
 const baseKey = (name) => `hc.plateBase.${name}`;
 function readBase(name, kind) {
-  try { const saved = localStorage.getItem(baseKey(name)); if (saved !== null && saved !== '') return saved; } catch (e) { /* storage blocked */ }
-  return BASE_DEFAULT[kind];
+  const start = kind === 'machine' ? machineStartLb(name) : null;
+  try {
+    const saved = localStorage.getItem(baseKey(name));
+    // A known machine start replaces the old "plates only" 0.
+    if (saved !== null && saved !== '' && !(start !== null && Number(saved) === 0)) return saved;
+  } catch (e) { /* storage blocked */ }
+  return start !== null ? String(start) : BASE_DEFAULT[kind];
 }
 function saveBase(name, value) {
   try { localStorage.setItem(baseKey(name), value); } catch (e) { /* storage blocked */ }
@@ -282,7 +287,7 @@ function PlateCalculator({ name, kind, initialWeight = '', sets = [], onUse, pla
                   : <><span className="faint">{fmtLb(Number(sideWeight))} × 2{Number(base) > 0 ? ` + ${fmtLb(Number(base))}` : ''} =</span> <b>{fmtLb(loaded.total)} lb</b></>}
                 <button className="btn xs primary" disabled={loaded.total === null} onClick={use}>{useLabel}</button>
               </div>
-              <div className="hint">{BASE_HINT[kind]}{kind === 'machine' && machineStartLb(name) !== null ? ` Machine sticker says start ${machineStartLb(name)} lb; enter it above only if you want totals to include it.` : ''}</div>
+              <div className="hint">{BASE_HINT[kind]}{kind === 'machine' && machineStartLb(name) !== null ? ` Sticker start ${machineStartLb(name)} lb is counted in the total.` : ''}</div>
             </>
           ) : (
             <>

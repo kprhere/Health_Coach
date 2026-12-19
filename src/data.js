@@ -409,7 +409,7 @@ export const PROGRAM = {
       key: 'lowerHinge', title: 'Lower B: Hinge + Glutes', focus: 'Strength + Hypertrophy', dayType: 'training', intensity: 'Hard',
       blocks: [
         single('Romanian Deadlift', 4, 6, 8, 8, 180, '3-1-1', 'Heavy main lift for the back of the legs. Add 5-10 lb when all sets hit 8'),
-        single('Hammer Strength Glute Drive', 3, 8, 12, 8, 120, '2-1-2', 'Glutes, full lockout squeeze. Lever starts at 45 lb; log plates only'),
+        single('Hammer Strength Glute Drive', 3, 8, 12, 8, 120, '2-1-2', 'Glutes, full lockout squeeze. Lever starts at 45 lb, counted in the total'),
         superset('Leg Curl + Adduction', 3, 60, [
           { name: 'Seated Leg Curl', targetReps: '10-12', targetRpe: 9 },
           { name: 'Hip Adduction', targetReps: '12-15', targetRpe: 8 },

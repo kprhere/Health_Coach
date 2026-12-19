@@ -44,3 +44,16 @@ test('v18 migration moves a saved Thursday to Glute Drive and straight-set calve
   assert.ok(!out.some((b) => b.name === 'Hip Thrust'));
   assert.notEqual(out.find((b) => b.name === 'Seated Calf Raise').blockType, 'dropset');
 });
+
+test('v19 adds the sticker start to past plates-only machine logs once', async () => {
+  const { migrateState, clone } = await import('../src/helpers.js');
+  const s = clone(defaultState());
+  s.version = 18;
+  s.workoutSessions = { '2026-12-16': { entries: { a: { exName: 'Seated Calf Raise', sets: [{ weight: '90', reps: 10 }, { weight: '', reps: '' }] }, b: { exName: 'Leg Press', sets: [{ weight: '200', reps: 10 }] } } } };
+  const out = migrateState(s).workoutSessions['2026-12-16'].entries;
+  assert.equal(out.a.sets[0].weight, '150');
+  assert.equal(out.a.sets[1].weight, '');
+  assert.equal(out.b.sets[0].weight, '200');
+  const again = migrateState({ ...migrateState(s), version: 18 }).workoutSessions['2026-12-16'].entries;
+  assert.equal(again.a.sets[0].weight, '150');
+});
