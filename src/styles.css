@@ -1409,3 +1409,8 @@ html.nav-anchored .bottom-nav {
   top: var(--nav-top);
   transform: translate(-50%, -100%);
 }
+
+.build-stamp {
+  text-align: center; margin: 18px 0 calc(var(--nav-h, 64px) + 18px);
+  font-family: var(--mono); font-size: 10px; letter-spacing: 0.6px; color: var(--muted); opacity: 0.8;
+}

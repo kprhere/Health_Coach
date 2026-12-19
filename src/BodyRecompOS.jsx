@@ -479,8 +479,16 @@ function HomeTab({ ctx }) {
           </Card>
         </div>
       </div>
+      <BuildStamp />
     </div>
   );
+}
+
+const BUILD_INFO = typeof __BUILD__ !== 'undefined' ? __BUILD__ : { version: 'dev', sha: 'dev', time: '' };
+function BuildStamp() {
+  const t = BUILD_INFO.time ? new Date(BUILD_INFO.time) : null;
+  const when = t ? t.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  return <div className="build-stamp">v{BUILD_INFO.version} · {BUILD_INFO.sha}{when ? ` · built ${when}` : ''}</div>;
 }
 
 // =====================================================================
