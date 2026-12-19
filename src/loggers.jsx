@@ -325,7 +325,7 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
   const ex = block.exercises[0];
   const name = entry.replacedWith || entry.exName || ex.name;
   const meta = exerciseMeta(name, state);
-  const rx = { repLow: ex.repLow, repHigh: ex.repHigh, rpe: ex.rpe };
+  const rx = { repLow: ex.repLow, repHigh: ex.repHigh, rpe: ex.rpe, sets: ex.sets };
   const isDrop = block.blockType === 'dropset';
   const rs = restartSuggestion(name, state);
   const rw = (state.restartWeights && state.restartWeights[name]) || { old: '', pct: '' };

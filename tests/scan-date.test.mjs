@@ -19,7 +19,8 @@ test('a future manual scan date is kept', () => {
 });
 
 test('Hammer Strength sticker start weights', () => {
-  assert.equal(machineStartLb('Hammer Strength Row'), 12);
+  assert.equal(machineStartLb('Hammer Strength Row'), 8);
+  assert.equal(machineStartLb('Hammer Strength Iso-Lateral Row'), 12);
   assert.equal(machineStartLb('Hammer Strength Glute Drive'), 45);
   assert.equal(machineStartLb('Leg Press'), null);
 });

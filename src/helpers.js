@@ -1494,7 +1494,8 @@ export function getNextTarget(name, state, rx) {
   const targetRpe = (rx && rx.rpe) || 8;
   if (!last) return { text: `Work up to RPE ${targetRpe} at ${repLow}-${repHigh} reps`, note: 'No history yet. Log today to calibrate the next target.' };
   const top = [...last.sets].sort((a, b) => e1rm(b.weight, b.reps) - e1rm(a.weight, a.reps))[0];
-  const setsN = last.sets.length;
+  // Target today's planned set count, not however many sets were logged last time.
+  const setsN = parseInt(rx && rx.sets, 10) > 0 ? parseInt(rx.sets, 10) : last.sets.length;
   const hitTop = last.sets.every((s) => s.reps >= repHigh) && (top.rpe == null || top.rpe <= targetRpe + 0.5);
   if (hitTop) {
     const nw = top.weight + increment(name, state);
@@ -1964,7 +1965,9 @@ export function nextSetToFill(sets = []) {
 // Starting resistance printed on each Hammer Strength sticker (lever arm with
 // no plates). Shown in the plate loader; logs still count plates only.
 export const MACHINE_START_LB = {
-  'Hammer Strength Row': 12,
+  'Hammer Strength Row': 8,
+  'Hammer Strength Low Row': 8,
+  'Hammer Strength Iso-Lateral Low Row': 8,
   'Hammer Strength Iso Row': 12,
   'Hammer Strength Iso-Lateral Row': 12,
   'Hammer Strength Glute Drive': 45,

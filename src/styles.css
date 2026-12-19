@@ -1404,8 +1404,8 @@ input.input[type="date"]::-webkit-date-and-time-value { text-align: left; margin
    height. iOS can leave the layout height short after the keyboard closes,
    which drags anything pinned with bottom: 0 to mid-screen. top is not
    affected by that bug. */
-html.standalone .bottom-nav {
+html.nav-anchored .bottom-nav {
   bottom: auto;
-  top: var(--screen-h);
+  top: var(--nav-top);
   transform: translate(-50%, -100%);
 }

@@ -60,12 +60,19 @@ export function installViewportGuard(win = window, doc = document) {
 
   const apply = () => {
     frame = 0;
-    const screenH = standaloneScreenHeight(win);
-    if (screenH > 0) {
-      root.classList.add('standalone');
-      root.style.setProperty('--screen-h', `${screenH}px`);
+    // Anchor the nav from the TOP at the bottom of what is actually visible
+    // (visualViewport). A fixed element's top is not moved by iOS leaving the
+    // layout height short after the keyboard closes; bottom: 0 is.
+    const vv = win.visualViewport;
+    const touch = win.matchMedia && win.matchMedia('(pointer: coarse)').matches;
+    if (touch && vv && vv.height > 0 && !typing) {
+      const screenH = standaloneScreenHeight(win);
+      let visibleBottom = (vv.offsetTop || 0) + vv.height;
+      if (screenH > 0 && Math.abs(screenH - visibleBottom) < 120) visibleBottom = Math.max(visibleBottom, screenH);
+      root.classList.add('nav-anchored');
+      root.style.setProperty('--nav-top', `${Math.round(visibleBottom)}px`);
     } else {
-      root.classList.remove('standalone');
+      root.classList.remove('nav-anchored');
     }
     const lift = navLift({
       layoutHeight: win.innerHeight,
