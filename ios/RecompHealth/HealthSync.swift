@@ -49,6 +49,8 @@ final class HealthSync: ObservableObject {
 
     @Published private(set) var status = ""
     @Published private(set) var failed = false
+    // Kept apart from status, which every successful sync clears.
+    @Published private(set) var backgroundProblem: String?
     @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date
 
     var server: String { UserDefaults.standard.string(forKey: "server") ?? "" }
@@ -97,6 +99,7 @@ final class HealthSync: ObservableObject {
     func startObserving() {
         guard !observing, HKHealthStore.isHealthDataAvailable(), !server.isEmpty else { return }
         observing = true
+        backgroundProblem = nil
         for type in Self.allTypes {
             store.execute(HKObserverQuery(sampleType: type, predicate: nil) { _, done, error in
                 Task { @MainActor in
@@ -107,7 +110,7 @@ final class HealthSync: ObservableObject {
             store.enableBackgroundDelivery(for: type, frequency: .hourly) { ok, error in
                 guard !ok else { return }
                 Task { @MainActor in
-                    HealthSync.shared.show("Background sync is off: \(error?.localizedDescription ?? "unknown reason")", failed: true)
+                    HealthSync.shared.backgroundProblem = error?.localizedDescription ?? "unknown reason"
                 }
             }
         }

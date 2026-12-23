@@ -4,7 +4,7 @@ Reads Apple Health and saves encrypted daily totals to your sync worker, where t
 
 ## Install
 
-You need a Mac with Xcode 16 or later, your iPhone, and an Apple Account.
+You need a Mac with Xcode 16 or later, an iPhone on iOS 17 or later, and an Apple Account.
 
 1. Open `ios/RecompHealth.xcodeproj` in Xcode.
 2. Select the RecompHealth target, then **Signing & Capabilities**. Choose your team and change the bundle identifier to something unique. Do not commit either.

@@ -45,6 +45,9 @@ struct ContentView: View {
                         if let date = sync.lastSync { Text(date, format: .dateTime.month().day().hour().minute()) } else { Text("Never") }
                     }
                     Button("Sync now") { run { await sync.syncNow() } }
+                    if let problem = sync.backgroundProblem {
+                        Text("Automatic sync is off, so open this app to sync. (\(problem))").foregroundStyle(.red)
+                    }
                     if !sync.status.isEmpty {
                         Text(sync.status).foregroundStyle(sync.failed ? .red : .secondary)
                     }
