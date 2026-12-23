@@ -16,6 +16,7 @@ import {
   suggestedReplacements, searchExercises, exerciseLibrary, finishEntry, reopenEntry,
 } from './helpers.js';
 import { RestTimer } from './components.jsx';
+import { ExerciseGuide } from './ExerciseGuide.jsx';
 
 const FORM_OPTS = ['', 'Clean', 'OK', 'Breakdown'];
 
@@ -376,6 +377,7 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
         <span className="chip">{meta.p || 'Exercise'}</span>
         {entry.replacedWith ? <span className="chip amber">Replaced</span> : null}
         {entry.skipped ? <span className="chip red">Skipped</span> : null}
+        <ExerciseGuide key={name} name={name} state={state} />
       </div>
       <TargetLine chips={chips} />
       {isDrop ? <div className="hint">Drop set: hit the top set near failure, then strip the weight and keep going. Add each drop as a row below.</div> : null}
@@ -530,6 +532,7 @@ export function RoundsLogger({ block, entry, state, onMutate, setExerciseNote })
                       {shown}<span className="rep-hint">{targetReps(nm)} @ RPE {targetRpe(nm)}</span>
                       {c.replacedWith ? <span className="tag-drop" style={{ color: 'var(--amber)', background: 'rgba(246,166,35,0.12)' }}>SWAP</span> : null}
                     </div>
+                    <ExerciseGuide key={shown} name={shown} state={state} />
                   </div>
                   <div className="cell-inputs">
                     <input aria-label={`Round ${ri + 1} ${shown} weight`} inputMode="decimal" value={c.weight} placeholder="lb" onChange={(e) => cellField(ri, nm, 'weight', e.target.value)} />

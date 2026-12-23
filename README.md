@@ -72,6 +72,14 @@ Planner and Fuel provide a per-date food-plan switch: Scheduled, Vegetarian, or 
 
 Fuel → Daily drinks tracks unsweetened green tea at 10 AM and 3 PM without changing meal indices or calories. It also offers 250 ml unsweetened coconut water as a sport-day hydration choice; its estimated 45 kcal, 10.5 g carbohydrate and 0.25 L fluid are included in daily totals. Coconut water is not part of the fasting window.
 
+## Exercise how-to guides
+
+Every exercise, warm-up and cardio entry has a **How to** button in Train (and in the day views) with setup, steps, the coaching cue and the common mistake. The text lives in `src/howTo.js`, is part of the app bundle and works offline. `tests/how-to.test.mjs` fails if an exercise is added without a guide.
+
+Where the same movement on the same equipment exists in the [MoveKit exercise database](https://github.com/movekit-dev/exercise-database), the guide links to its 3D demo page, which needs internet. MoveKit's free license covers its data, not its videos, posters or coaching text, so do not embed or copy those without a paid pack.
+
+Exercise data by [MoveKit](https://movekit.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Dependencies, warnings and security
 
 Handled, not suppressed:
@@ -89,6 +97,8 @@ src/
   data.js           program blocks, exercise library (incl. EOS machines), nutrition, seed scans
   helpers.js        dates from settings, sessions, history, restart load, scoring, analytics
   components.jsx    nav, rings, charts, sheet, rest timer, atoms
+  howTo.js          offline how-to steps per exercise + MoveKit links
+  ExerciseGuide.jsx How to button and sheet
   loggers.jsx       single / dropset / superset / circuit / finisher loggers
   BodyRecompOS.jsx  state + the eight tabs
   App.jsx           app wrapper

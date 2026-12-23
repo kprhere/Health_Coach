@@ -40,6 +40,7 @@ import {
   MacroChips, FuelPlan, SupplementTiming, HairHealthCard, LabsCard,
   TargetsFromScan, MealCard, HeroGauge, RecompSignalCard,
 } from './components.jsx';
+import { ExerciseGuide } from './ExerciseGuide.jsx';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
 import { canAutoPush, deriveSync, pullRemote, pushRemote } from './sync.js';
@@ -154,6 +155,7 @@ function ActivityRows({ items, icon }) {
             <div className="row-title">{a.name}</div>
             <div className="row-sub">{a.detail}</div>
           </div>
+          <ExerciseGuide name={a.name} />
         </div>
       ))}
     </div>
@@ -2221,6 +2223,11 @@ function MoreTab({ ctx }) {
           <Card>
             <p style={{ margin: '0 0 8px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--muted)' }}>Run locally with <span className="num">npm install</span> then <span className="num">npm run dev</span>. Build with <span className="num">npm run build</span>. Deploy the <span className="num">dist</span> folder to Vercel, Netlify, GitHub Pages, StackBlitz or CodeSandbox, then open in iPhone Safari and Add to Home Screen.</p>
             <div className="hint">The app is local-first and has no login. Optional encrypted Cloud sync stores an unreadable backup for your other devices, including custom machine definitions.</div>
+          </Card>
+
+          <SectionTitle>Credits</SectionTitle>
+          <Card>
+            <div className="hint" style={{ margin: 0 }}>Exercise matching data by <a href="https://movekit.com" target="_blank" rel="noopener noreferrer">MoveKit</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. The how-to steps are written for this app.</div>
           </Card>
         </div>
       </div>

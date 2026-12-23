@@ -543,6 +543,16 @@ table.data td:first-child, table.data th:first-child { text-align: left; color: 
 .sheet-grab { width: 40px; height: 4px; border-radius: 4px; background: var(--line); margin: 0 auto 14px; }
 .sheet h3 { margin: 0 0 14px; font-size: 17px; }
 
+/* exercise how-to sheet */
+.guide-btn { flex: 0 0 auto; color: var(--cyan); }
+.guide { font-size: 15px; line-height: 1.5; }
+.guide h4 { margin: 14px 0 4px; font-size: 13px; color: var(--cyan); }
+.guide p { margin: 0 0 10px; }
+.guide ol { margin: 0 0 14px; padding-left: 22px; }
+.guide li { margin-bottom: 8px; }
+.guide .guide-muscles { color: var(--muted); font-size: 13px; }
+.guide .guide-avoid b { color: var(--amber); }
+
 /* pain scale */
 .scale { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .scale button {
