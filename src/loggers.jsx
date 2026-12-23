@@ -373,7 +373,7 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
 
   return (
     <div>
-      <div className="btn-row" style={{ marginBottom: 6 }}>
+      <div className="btn-row" style={{ marginBottom: 6, alignItems: 'center' }}>
         <span className="chip">{meta.p || 'Exercise'}</span>
         {entry.replacedWith ? <span className="chip amber">Replaced</span> : null}
         {entry.skipped ? <span className="chip red">Skipped</span> : null}
