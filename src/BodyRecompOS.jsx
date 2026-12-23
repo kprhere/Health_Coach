@@ -1799,15 +1799,15 @@ function HealthAutoCard({ ctx }) {
       ) : (
         <>
           <p style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--muted)' }}>
-            Your iPhone saves the day's totals to your own sync worker, and this app collects them each time it opens. These totals are not encrypted like your backup, because Shortcuts cannot encrypt. Keep the address private: anyone who has it can read or change them.
+            Your iPhone saves the day's totals to your own sync worker, and this app collects them each time it opens. The Recomp Health iPhone app encrypts them with your sync passphrase and needs only that passphrase and your sync URL. The Shortcut below is the option without an app; it cannot encrypt, so keep its address private: anyone who has it can read or change those totals.
           </p>
           <button className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => ctx.setSetting('healthAuto', !on)}><Watch size={14} /> {on ? 'Automatic is on' : 'Turn on automatic'}</button>
           {on ? (
             <>
-              <div className="hint">{last.at ? `Last received: ${prettyDate(last.date)}, collected ${new Date(last.at).toLocaleString()}.` : 'Nothing received yet. Build the Shortcut below, run it once, then reopen the app.'}</div>
-              <div className="field"><label>Address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+              <div className="hint">{last.at ? `Last received: ${prettyDate(last.date)}, collected ${new Date(last.at).toLocaleString()}.` : 'Nothing received yet. Sync once from the iPhone app or the Shortcut, then reopen this app.'}</div>
+              <div className="field"><label>Shortcut address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
               <button className="btn sm" onClick={() => copy('address', prefix)}><Save size={14} /> {copied === 'address' ? 'Copied' : 'Copy address'}</button>
-              <div className="field"><label>Text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+              <div className="field"><label>Shortcut text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
               <button className="btn sm" onClick={() => copy('text', HEALTH_TEXT)}><Save size={14} /> {copied === 'text' ? 'Copied' : 'Copy text'}</button>
               <div className="health-guide">
                 <div className="health-step"><b>1</b><span>In the Shortcuts app, make a new shortcut. Add <strong>Format Date</strong>: Current Date, Custom, <span className="num">yyyy-MM-dd</span>.</span></div>

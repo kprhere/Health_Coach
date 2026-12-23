@@ -62,7 +62,7 @@ Seeded from five real Evolt 360 scans; the latest (09-25-2026) includes the segm
 
 ## Automatic steps and calories
 
-More → Apple Health → **Turn on automatic** shows a private address and the steps for an iPhone Shortcut. The Shortcut saves one record per day (steps, active and resting energy) to your sync worker with its normal `PUT /sync/:id`; the app collects the last 7 days on launch and when it returns to the front (`src/healthPull.js`). The worker needs no change. These totals are **not** end-to-end encrypted, because Shortcuts cannot encrypt, and they stay in your Cloudflare KV until you delete them. They do not change calorie targets.
+More → Apple Health → **Turn on automatic** collects daily totals your iPhone saved to your sync worker. The sender is either the native app in [`ios/`](ios/README.md) (encrypted, more values) or an Apple Shortcut (no install, not encrypted). Each saves one record per day with the worker's normal `PUT /sync/:id`; the app collects the last 7 days on launch and when it returns to the front (`src/healthPull.js`). The worker needs no change. Shortcut totals are **not** end-to-end encrypted, because Shortcuts cannot encrypt. Records stay in your Cloudflare KV until you delete them. They do not change calorie targets.
 
 ## Apple Health Shortcut
 

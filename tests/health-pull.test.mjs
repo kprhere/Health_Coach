@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import worker from '../cloudflare/src/worker.js';
 import { applyHealthDays, fetchHealthDays, healthPrefix } from '../src/healthPull.js';
-import { deriveSync } from '../src/sync.js';
+import { deriveSync, encryptJSON } from '../src/sync.js';
 import { defaultState } from '../src/helpers.js';
 
 const URL_ = 'https://worker.test/';
@@ -77,3 +77,32 @@ test('one failed day does not lose the others; a total failure is reported', asy
     await assert.rejects(() => pull([DAY]));
   } finally { globalThis.fetch = original; }
 });
+
+test('an encrypted upload is read, and the server never holds the numbers', () => withWorker(async ({ phone, values }) => {
+  const { key } = await deriveSync('pass phrase');
+  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=9412&sleep=7.3`));
+  assert.ok(![...values.values()].join('').includes('9412'));
+  const [day] = await pull([DAY]);
+  assert.deepEqual(day.patch, { steps: '9412', sleepH: '7.3' });
+}));
+
+test('re-encrypting the same totals does not undo a manual correction', () => withWorker(async ({ phone }) => {
+  const { key } = await deriveSync('pass phrase');
+  const text = `date=${DAY}&steps=9412&sleep=7.3`;
+  await phone(DAY, await encryptJSON(key, text));
+  const once = applyHealthDays(defaultState(), await pull([DAY]));
+  once.watchLogs[DAY].sleepH = '6';
+  await phone(DAY, await encryptJSON(key, text));
+  assert.equal(applyHealthDays(once, await pull([DAY])), once);
+  // More steps later in the day must not bring the old sleep value back.
+  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=9900&sleep=7.3`));
+  const later = applyHealthDays(once, await pull([DAY]));
+  assert.equal(later.watchLogs[DAY].steps, '9900');
+  assert.equal(later.watchLogs[DAY].sleepH, '6');
+}));
+
+test('a day encrypted with another passphrase is ignored', () => withWorker(async ({ phone }) => {
+  const { key } = await deriveSync('someone else');
+  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=1`));
+  assert.deepEqual(await pull([DAY, '2026-12-22']), []);
+}));

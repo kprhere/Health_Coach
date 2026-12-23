@@ -1,0 +1,217 @@
+import Foundation
+import HealthKit
+import Security
+
+enum SyncError: LocalizedError {
+    case notSetUp, badServer, noBackup, wrongPassphrase, server(Int), noHealthData, locked
+
+    var errorDescription: String? {
+        switch self {
+        case .notSetUp: "Enter your sync URL and passphrase first."
+        case .badServer: "The sync URL must start with https://"
+        case .noBackup: "No backup found for this passphrase. Check it, and make sure cloud sync works in the gym app."
+        case .wrongPassphrase: "The passphrase does not open your backup."
+        case .server(let code): "The sync server answered with error \(code)."
+        case .noHealthData: "Apple Health returned nothing. In the Health app, tap your picture, Apps, Recomp Health, and turn everything on."
+        case .locked: "Health data is locked. Unlock the iPhone and try again."
+        }
+    }
+}
+
+// The passphrase, in the Keychain. Readable after the first unlock, so that
+// background syncs work, and never copied to another device.
+enum Passphrase {
+    private static let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: "RecompHealth", kSecAttrAccount: "sync-passphrase",
+    ]
+
+    static func load() -> String {
+        var item: CFTypeRef?
+        let find = query.merging([kSecReturnData: true]) { $1 }
+        guard SecItemCopyMatching(find as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func save(_ value: String) throws {
+        SecItemDelete(query as CFDictionary)
+        guard !value.isEmpty else { return }
+        let add = query.merging([
+            kSecValueData: Data(value.utf8), kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]) { $1 }
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
+}
+
+@MainActor
+final class HealthSync: ObservableObject {
+    static let shared = HealthSync()
+
+    @Published private(set) var status = ""
+    @Published private(set) var failed = false
+    @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date
+
+    var server: String { UserDefaults.standard.string(forKey: "server") ?? "" }
+
+    private let store = HKHealthStore()
+    private var running: Task<Void, Error>?
+    private var observing = false
+
+    // Name in the web app, HealthKit type, unit, and whether it adds up in a day.
+    private static let quantities: [(name: String, type: HKQuantityType, unit: HKUnit, isTotal: Bool)] = [
+        ("steps", HKQuantityType(.stepCount), .count(), true),
+        ("active", HKQuantityType(.activeEnergyBurned), .kilocalorie(), true),
+        ("basal", HKQuantityType(.basalEnergyBurned), .kilocalorie(), true),
+        ("rhr", HKQuantityType(.restingHeartRate), .count().unitDivided(by: .minute()), false),
+        ("hrv", HKQuantityType(.heartRateVariabilitySDNN), .secondUnit(with: .milli), false),
+    ]
+    private static let sleepType = HKCategoryType(.sleepAnalysis)
+    private static let allTypes: [HKSampleType] = quantities.map(\.type) + [sleepType]
+
+    // MARK: Setup
+
+    // Checks the passphrase against the real backup before saving anything: a
+    // typo would otherwise upload to an address the gym app never reads.
+    func connect(server: String, passphrase: String) async {
+        await report {
+            guard !server.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
+            let secrets = try SyncSecrets(passphrase: passphrase)
+            guard let url = secrets.backupURL(server: server) else { throw SyncError.badServer }
+            let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            try Self.check(response)
+            guard let cipher = try JSONDecoder().decode(Backup.self, from: data).cipher else { throw SyncError.noBackup }
+            guard secrets.canDecrypt(cipher) else { throw SyncError.wrongPassphrase }
+
+            try Passphrase.save(passphrase)
+            UserDefaults.standard.set(server, forKey: "server")
+            UserDefaults.standard.removeObject(forKey: "sent")
+            try await self.store.requestAuthorization(toShare: [], read: Set(Self.allTypes))
+            self.startObserving()
+            try await self.sync()
+        }
+    }
+
+    func syncNow() async { await report { try await self.sync() } }
+
+    // Must run on every launch, including launches iOS makes in the background.
+    func startObserving() {
+        guard !observing, HKHealthStore.isHealthDataAvailable(), !server.isEmpty else { return }
+        observing = true
+        for type in Self.allTypes {
+            store.execute(HKObserverQuery(sampleType: type, predicate: nil) { _, done, error in
+                Task { @MainActor in
+                    if error == nil { await HealthSync.shared.syncNow() }
+                    done() // on every path, or iOS stops waking the app
+                }
+            })
+            store.enableBackgroundDelivery(for: type, frequency: .hourly) { ok, error in
+                guard !ok else { return }
+                Task { @MainActor in
+                    HealthSync.shared.show("Background sync is off: \(error?.localizedDescription ?? "unknown reason")", failed: true)
+                }
+            }
+        }
+    }
+
+    private func report(_ work: @escaping () async throws -> Void) async {
+        do {
+            try await work()
+            show("", failed: false)
+        } catch {
+            show(error.localizedDescription, failed: true)
+        }
+    }
+
+    private func show(_ message: String, failed: Bool) {
+        status = message
+        self.failed = failed
+    }
+
+    // MARK: Sync
+
+    // Several observers fire together; they share one run.
+    private func sync() async throws {
+        if let running { return try await running.value }
+        let task = Task { try await self.upload() }
+        running = task
+        defer { running = nil }
+        try await task.value
+    }
+
+    private func upload() async throws {
+        let passphrase = Passphrase.load()
+        guard !server.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
+        let secrets = try SyncSecrets(passphrase: passphrase)
+        let days = try await readDays()
+        guard !days.isEmpty else { throw SyncError.noHealthData }
+
+        var sent = UserDefaults.standard.dictionary(forKey: "sent") as? [String: String] ?? [:]
+        for (day, values) in days {
+            let text = HealthPayload.text(day: day, values: values)
+            guard sent[day] != text else { continue }
+            guard let url = secrets.healthURL(server: server, day: day) else { throw SyncError.badServer }
+            var request = URLRequest(url: url)
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(Backup(cipher: secrets.encrypt(text)))
+            let (_, response) = try await URLSession.shared.data(for: request)
+            try Self.check(response)
+            sent[day] = text
+            UserDefaults.standard.set(sent.filter { days[$0.key] != nil }, forKey: "sent")
+        }
+        lastSync = Date()
+        UserDefaults.standard.set(lastSync, forKey: "lastSync")
+    }
+
+    private struct Backup: Codable { var cipher: String? }
+
+    private static func check(_ response: URLResponse) throws {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { throw SyncError.server(code) }
+    }
+
+    // MARK: Apple Health
+
+    // The last 7 days, as the web app collects. Days without data are left out.
+    private func readDays() async throws -> [String: [String: Double]] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard let first = calendar.date(byAdding: .day, value: -6, to: today),
+              let end = calendar.date(byAdding: .day, value: 1, to: today) else { return [:] }
+        var days: [String: [String: Double]] = [:]
+        do {
+            for item in Self.quantities {
+                // Statistics merge iPhone and Watch, so nothing is counted twice.
+                let query = HKStatisticsCollectionQueryDescriptor(
+                    predicate: .quantitySample(type: item.type, predicate: HKQuery.predicateForSamples(withStart: first, end: end)),
+                    options: item.isTotal ? .cumulativeSum : .discreteAverage,
+                    anchorDate: first, intervalComponents: DateComponents(day: 1))
+                try await query.result(for: store).enumerateStatistics(from: first, to: end) { stats, _ in
+                    guard let quantity = item.isTotal ? stats.sumQuantity() : stats.averageQuantity() else { return }
+                    days[HealthPayload.dayKey(stats.startDate), default: [:]][item.name] = quantity.doubleValue(for: item.unit)
+                }
+            }
+            for (day, hours) in try await sleepHours(from: first, to: end, calendar) {
+                days[day, default: [:]]["sleep"] = hours
+            }
+        } catch let error as HKError where error.code == .errorDatabaseInaccessible {
+            throw SyncError.locked
+        }
+        return days
+    }
+
+    // Sleep belongs to the day you wake up: 6 pm the evening before to 6 pm.
+    private func sleepHours(from first: Date, to end: Date, _ calendar: Calendar) async throws -> [String: Double] {
+        guard let start = calendar.date(byAdding: .hour, value: -6, to: first) else { return [:] }
+        let samples = try await HKSampleQueryDescriptor(
+            predicates: [.categorySample(type: Self.sleepType, predicate: HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate))],
+            sortDescriptors: []).result(for: store)
+        let asleep = Set(HKCategoryValueSleepAnalysis.allAsleepValues.map(\.rawValue))
+        var nights: [String: [(Date, Date)]] = [:]
+        for sample in samples where asleep.contains(sample.value) {
+            guard let wake = calendar.date(byAdding: .hour, value: 6, to: sample.startDate) else { continue }
+            nights[HealthPayload.dayKey(wake), default: []].append((sample.startDate, sample.endDate))
+        }
+        return nights.mapValues(HealthPayload.unionHours)
+    }
+}
