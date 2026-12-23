@@ -34,7 +34,7 @@ export function ExerciseGuide({ name, state }) {
               ) : null}
               {meta.cue ? <p><b>Remember:</b> {meta.cue}.</p> : null}
               {meta.err ? <p className="guide-avoid"><b>Avoid:</b> {meta.err}.</p> : null}
-              {link ? <a className="btn block" href={link} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> Watch the 3D demo on MoveKit (needs internet)</a> : null}
+              {link ? <a className="btn block" href={link} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> 3D demo on MoveKit (online)</a> : null}
             </div>
           </Sheet>
         </div>,
