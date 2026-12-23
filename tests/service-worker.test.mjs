@@ -102,3 +102,27 @@ test('activating v2 deletes the v1 cache', async () => {
   await done;
   assert.deepEqual(await h.caches.keys(), []);
 });
+
+// The page starts reading a response as soon as it gets it, and a response that
+// is being read cannot be copied. Copying it only after the cache had opened
+// failed silently, so no script was ever saved and the app did not start offline.
+for (const [kind, request, body, key] of [
+  ['script', scriptRequest('/assets/index-A.js'), js, '/assets/index-A.js'],
+  ['page', pageRequest(), html, '/'],
+]) {
+  test(`a ${kind} the page reads immediately is still saved for offline use`, async () => {
+    const h = harness({ network: body });
+    const open = h.caches.open;
+    h.caches.open = async (name) => { await new Promise((r) => setTimeout(r, 10)); return open(name); };
+    const failures = [];
+    const onFail = (error) => failures.push(error.message);
+    process.on('unhandledRejection', onFail);
+    const text = await (await h.dispatch(request)).text();
+    await new Promise((r) => setTimeout(r, 30));
+    process.off('unhandledRejection', onFail);
+    assert.deepEqual(failures, []);
+    const stored = await h.caches.match(ORIGIN + key);
+    assert.ok(stored, `${kind} was not cached`);
+    assert.equal(await stored.text(), text);
+  });
+}

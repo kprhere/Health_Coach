@@ -13,6 +13,13 @@ const APP_SHELL = ['./', './manifest.json', './icon.svg'];
 
 const isHtml = (response) => (response.headers.get('content-type') || '').includes('text/html');
 
+// Copy the response now, not once the cache has opened: by then the page is
+// already reading it, the copy throws and nothing is saved for offline use.
+const save = (key, response) => {
+  const copy = response.clone();
+  caches.open(CACHE_NAME).then((cache) => cache.put(key, copy));
+};
+
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
   self.skipWaiting();
@@ -37,7 +44,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request, { cache: 'no-store' })
         .then((response) => {
-          if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put('./', response.clone()));
+          if (response.ok) save('./', response);
           return response;
         })
         .catch(() => caches.match('./')),
@@ -50,9 +57,7 @@ self.addEventListener('fetch', (event) => {
       // A cached HTML body for a script, style or image is the v1 poison; ignore it.
       const usable = cached && !isHtml(cached) ? cached : null;
       const network = fetch(request).then((response) => {
-        if (response.ok && !isHtml(response)) {
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone()));
-        }
+        if (response.ok && !isHtml(response)) save(request, response);
         return response;
       }).catch(() => usable || Response.error());
       return usable || network;
