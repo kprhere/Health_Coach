@@ -148,7 +148,7 @@ export const HOW_TO = {
     'Lean slightly into the bar and keep your ribs down.',
     'Press up and slightly inward until your arm is straight.',
     'Lower slowly back to your shoulder. Match the reps on the other side.',
-  ]),
+  ], 'single-arm-landmine-press'),
   'Lateral Raise': H('Stand tall with a light dumbbell in each hand at your sides and a small bend in your elbows.', [
     'Raise your arms out to the sides, leading with your elbows.',
     'Stop at shoulder height, with your little finger level with or slightly above your thumb.',
