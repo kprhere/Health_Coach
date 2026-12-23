@@ -43,6 +43,7 @@ import {
 import { ExerciseGuide } from './ExerciseGuide.jsx';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
+import { applyHealthDays, fetchHealthDays, healthPrefix } from './healthPull.js';
 import { canAutoPush, deriveSync, pullRemote, pushRemote } from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
@@ -305,6 +306,8 @@ function HomeTab({ ctx }) {
   const steps = parseFloat(w.steps) || 0;
   const stepsGoal = Number(s.settings.stepsTarget) || 10000;
   const stepsSub = `/${(stepsGoal * 0.001).toFixed(stepsGoal % 1000 ? 1 : 0)}k`;
+  const activeCal = parseFloat(w.activeCal) || 0;
+  const basalCal = parseFloat(w.basalCal) || 0;
   const sleep = parseFloat(w.sleepH) || 0;
   const defGoal = definitionGoal(s);
 
@@ -355,6 +358,7 @@ function HomeTab({ ctx }) {
                 <MetricRing key={g.label} pct={g.pct} value={g.value} sub={g.sub} label={g.label} color={g.color} size={68} />
               ))}
             </div>
+            {activeCal > 0 ? <div className="hint">Burned so far (Apple Watch): <b>{Math.round(activeCal).toLocaleString()} active kcal</b>{basalCal > 0 ? ` + ${Math.round(basalCal).toLocaleString()} resting = ${Math.round(activeCal + basalCal).toLocaleString()} total` : ''}</div> : null}
           </Card>
 
           <EveningWalkCard date={date} ctx={ctx} />
@@ -1424,7 +1428,7 @@ function WatchPanel({ ctx }) {
           {syncedLabels.length ? ` Imported: ${syncedLabels.join(', ')}.` : ''}
         </Banner>
       ) : (
-        <Banner tone="cyan" icon={Watch}>Run your "Health to Recomp" Shortcut (set it up in More) to auto-fill steps, sleep, resting HR and HRV. You can still type or correct any value here.</Banner>
+        <Banner tone="cyan" icon={Watch}>Set up automatic steps and calories in More → Apple Health. You can still type or correct any value here.</Banner>
       )}
       <div className="field-row cols-3">
         {WATCH_FIELDS.map((f) => (
@@ -1768,6 +1772,60 @@ function BodyMiniStats({ ctx }) {
 // =====================================================================
 // MORE
 // =====================================================================
+const HEALTH_TEXT = 'date=[Date]&steps=[Steps]&active=[Active]&basal=[Resting]';
+
+function HealthAutoCard({ ctx }) {
+  const s = ctx.state;
+  const [prefix, setPrefix] = useState('');
+  const [copied, setCopied] = useState('');
+  const pass = ctx.getSyncSecret();
+  const url = s.settings.syncUrl;
+  const on = !!s.settings.healthAuto;
+  useEffect(() => {
+    let active = true;
+    setPrefix('');
+    if (pass && url) healthPrefix(url, pass).then((value) => { if (active) setPrefix(value); });
+    return () => { active = false; };
+  }, [pass, url]);
+  const copy = async (what, text) => {
+    try { await navigator.clipboard.writeText(text); setCopied(what); } catch { setCopied(''); }
+  };
+  const last = s.lastHealthSync || {};
+  return (
+    <Card>
+      <div className="block-tag"><span className="bar" />Automatic steps and calories</div>
+      {!prefix ? (
+        <div className="hint">Set up Cloud sync first (URL and passphrase). Your iPhone sends its totals through the same private worker.</div>
+      ) : (
+        <>
+          <p style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--muted)' }}>
+            Your iPhone saves the day's totals to your own sync worker, and this app collects them each time it opens. These totals are not encrypted like your backup, because Shortcuts cannot encrypt. Keep the address private: anyone who has it can read or change them.
+          </p>
+          <button className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => ctx.setSetting('healthAuto', !on)}><Watch size={14} /> {on ? 'Automatic is on' : 'Turn on automatic'}</button>
+          {on ? (
+            <>
+              <div className="hint">{last.at ? `Last received: ${prettyDate(last.date)}, collected ${new Date(last.at).toLocaleString()}.` : 'Nothing received yet. Build the Shortcut below, run it once, then reopen the app.'}</div>
+              <div className="field"><label>Address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+              <button className="btn sm" onClick={() => copy('address', prefix)}><Save size={14} /> {copied === 'address' ? 'Copied' : 'Copy address'}</button>
+              <div className="field"><label>Text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+              <button className="btn sm" onClick={() => copy('text', HEALTH_TEXT)}><Save size={14} /> {copied === 'text' ? 'Copied' : 'Copy text'}</button>
+              <div className="health-guide">
+                <div className="health-step"><b>1</b><span>In the Shortcuts app, make a new shortcut. Add <strong>Format Date</strong>: Current Date, Custom, <span className="num">yyyy-MM-dd</span>.</span></div>
+                <div className="health-step"><b>2</b><span>Add <strong>Find Health Samples</strong>: Steps, Start Date is today, Source is your Apple Watch. Then <strong>Calculate Statistics</strong>: Sum. Without the Source filter, iPhone and Watch steps can be counted twice.</span></div>
+                <div className="health-step"><b>3</b><span>Repeat step 2 for <strong>Active Energy</strong>, then for <strong>Resting Energy</strong>.</span></div>
+                <div className="health-step"><b>4</b><span>Add <strong>Text</strong>, paste the copied text, and replace each [name] with its result from above.</span></div>
+                <div className="health-step"><b>5</b><span>Add <strong>Get Contents of URL</strong>: paste the address and add the formatted date right after the last dash. Method <strong>PUT</strong>, Request Body <strong>JSON</strong>, one text field named <span className="num">cipher</span> with the Text from step 4.</span></div>
+                <div className="health-step"><b>6</b><span>Run it once and allow access. Then in <strong>Automation</strong>, add “App is opened” (apps you use often) and “Charger is connected”, both set to <strong>Run Immediately</strong>, to run this shortcut.</span></div>
+              </div>
+              <div className="hint health-note">Health data may be unavailable while the iPhone is locked, so choose moments when you are using it. The app keeps the highest total for each day.</div>
+            </>
+          ) : null}
+        </>
+      )}
+    </Card>
+  );
+}
+
 function HealthSyncCard() {
   const [copied, setCopied] = useState(false);
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-app';
@@ -1779,7 +1837,8 @@ function HealthSyncCard() {
   };
   return (
     <Card>
-      <div className="block-tag"><span className="bar" />Auto-fill steps and sleep from your Watch</div>
+      <div className="block-tag"><span className="bar" />Sleep, resting HR and HRV by link</div>
+      <div className="hint" style={{ marginBottom: 8 }}>This older link opens in Safari. If you use the app from its Home Screen icon, the values do not reach it; use the automatic setup above for steps and calories.</div>
       <p style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--muted)' }}>
         Safari cannot read Apple Health directly. A one-time Apple Shortcut reduces each Health result to one number, then opens this private fragment link. Values after <span className="num">#health</span> stay on your phone and are not sent to Vercel.
       </p>
@@ -2159,6 +2218,7 @@ function MoreTab({ ctx }) {
           <SyncCard ctx={ctx} />
 
           <SectionTitle>Apple Health sync</SectionTitle>
+          <HealthAutoCard ctx={ctx} />
           <HealthSyncCard />
 
           <SectionTitle>Program dates</SectionTitle>
@@ -2552,6 +2612,30 @@ export default function BodyRecompOS() {
     // state is intentionally excluded: hydration reruns only when configuration or retry changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.settings.syncAuto, state.settings.syncUrl, syncCredentialVersion, syncRetryTick]);
+
+  // Automatic Apple Health totals: collect what the iPhone automation saved in
+  // the last week, on launch and whenever the app comes back to the front.
+  useEffect(() => {
+    const url = state.settings.syncUrl;
+    const pass = getSyncSecret();
+    if (!state.settings.healthAuto || !url || !pass) return undefined;
+    let active = true;
+    let last = 0;
+    const collect = async () => {
+      if (document.visibilityState === 'hidden' || Date.now() - last < 60000) return;
+      last = Date.now();
+      try {
+        const days = await fetchHealthDays(url, pass, Array.from({ length: 7 }, (_, i) => addDays(todayKey(), -i)));
+        if (active) setState((prev) => applyHealthDays(prev, days));
+      } catch (error) {
+        last = 0; // offline: try again next time the app is opened
+        console.warn('Recomp OS: Apple Health totals could not be collected.', error);
+      }
+    };
+    collect();
+    document.addEventListener('visibilitychange', collect);
+    return () => { active = false; document.removeEventListener('visibilitychange', collect); };
+  }, [state.settings.healthAuto, state.settings.syncUrl, syncCredentialVersion]);
 
   // auto-sync: debounced push a couple seconds after any change
   useEffect(() => {

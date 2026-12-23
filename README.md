@@ -60,6 +60,10 @@ Train → Swap day exchanges the selected date's workout with another date while
 
 Seeded from five real Evolt 360 scans; the latest (09-25-2026) includes the segmental breakdown. Add, edit, delete and compare scans in Body. Apple Watch numbers can be entered manually or imported through the privacy-safe Apple Shortcut link under More → Apple Health sync. The Shortcut sends one numeric value per metric in a URL fragment, which the app consumes once and removes. A CSV import stub is in place for later column mapping.
 
+## Automatic steps and calories
+
+More → Apple Health → **Turn on automatic** shows a private address and the steps for an iPhone Shortcut. The Shortcut saves one record per day (steps, active and resting energy) to your sync worker with its normal `PUT /sync/:id`; the app collects the last 7 days on launch and when it returns to the front (`src/healthPull.js`). The worker needs no change. These totals are **not** end-to-end encrypted, because Shortcuts cannot encrypt, and they stay in your Cloudflare KV until you delete them. They do not change calorie targets.
+
 ## Apple Health Shortcut
 
 The in-app guide uses today’s summed steps, total asleep duration from the previous 18 hours, the latest resting heart rate from the previous 24 hours and average HRV from the previous 18 hours. Sleep Score is optional because Shortcuts availability varies. Run the automation after waking, when overnight Health data is complete. Recovery uses sleep, resting heart rate and logged pain; HRV and Sleep Score remain tracking fields until a personal baseline is available.

@@ -8,7 +8,7 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-async function sha256Hex(str) {
+export async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', enc.encode(str));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
