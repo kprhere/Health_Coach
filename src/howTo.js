@@ -600,6 +600,12 @@ export const HOW_TO = {
     'Press up and slightly inward until your arms are nearly straight.',
     'Lower slowly until you feel your upper chest stretch.',
   ]),
+  'Hammer Strength Iso-Lateral Decline Press': H('Load both sides equally. Set the seat (if it adjusts) so the handles line up with your lower chest. Lean back on the pad with your feet flat.', [
+    'Pull your shoulder blades back and down against the pad.',
+    'Press the handles down and forward until your arms are nearly straight, and squeeze your chest for 1 second.',
+    'Return slowly until you feel a chest stretch, keeping your shoulders on the pad.',
+    'Work both arms together, or one at a time without twisting.',
+  ]),
   'Hammer Strength High Row': H('Set the seat so you can just reach the handles overhead, with your thighs or chest firmly against the pads. Load both sides equally.', [
     'Start with long arms and pull your shoulders down.',
     'Drive your elbows down and back, bringing the handles toward your lower ribs.',

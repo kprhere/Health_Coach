@@ -14,7 +14,7 @@ export { nutritionProfile };
 
 export const PROGRAM_START = '2026-07-08'; // start of the current fat-loss phase (latest scan)
 export const PHASE_NAME = 'Fat Loss Phase 1';
-export const STATE_VERSION = 19;
+export const STATE_VERSION = 20;
 
 // ---------- date utils ----------
 export const pad = (n) => String(n).padStart(2, '0');
@@ -507,6 +507,20 @@ const MIGRATIONS = {
       });
     });
     return { ...migrated, version: 19 };
+  },
+  20: (state) => {
+    // 2026-12-23: the Thursday core circuit swaps Cable Woodchop for the Pallof
+    // Press (user likes it; same muscles, same cable). Only a circuit still
+    // matching the old plan changes. Logs are untouched.
+    const migrated = mergeState(defaultState(), state);
+    const day = ((migrated.program && migrated.program.days) || {})[4];
+    ((day && Array.isArray(day.blocks)) ? day.blocks : []).forEach((b) => {
+      if (!b || b.name !== 'Core' || !Array.isArray(b.exercises)) return;
+      if (b.exercises.map((e) => e && e.name).join('|') !== 'Cable Woodchop|Ab Wheel') return;
+      b.exercises[0] = { ...b.exercises[0], name: 'Pallof Press' };
+      b.note = 'Anti-rotation and anti-extension';
+    });
+    return { ...migrated, version: 20 };
   },
 };
 
@@ -1985,6 +1999,7 @@ export function nextSetToFill(sets = []) {
 // Starting resistance printed on each Hammer Strength sticker (lever arm with
 // no plates). Shown in the plate loader; logs still count plates only.
 export const MACHINE_START_LB = {
+  'Hammer Strength Iso-Lateral Decline Press': 6,
   'Hammer Strength Row': 8,
   'Hammer Strength Low Row': 8,
   'Hammer Strength Iso-Lateral Low Row': 8,

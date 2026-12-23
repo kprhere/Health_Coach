@@ -260,6 +260,7 @@ export const EXERCISES = {
   // ---- EOS machines (first-class, from your equipment inventory) ----
   'Hammer Strength Bench Press': X('Chest', 'Triceps, Front Delts', 'Hammer Strength', 'Beginner', 'Heavy chest press with fixed path', 'Barbell Bench Press', 'Hammer Strength Bench Press', 'Iso handles, full stretch and squeeze', 'Half reps and shrugging'),
   'Hammer Strength Incline Press': X('Upper Chest', 'Front Delts, Triceps', 'Hammer Strength', 'Beginner', 'Upper chest with iso handles', 'Incline Dumbbell Press', 'Hammer Strength Incline Press', 'Drive up and slightly in', 'Bench angle too steep'),
+  'Hammer Strength Iso-Lateral Decline Press': X('Chest', 'Front Delts, Triceps', 'Hammer Strength', 'Beginner', 'Lower chest, one arm at a time', 'Hammer Strength Bench Press', 'Hammer Strength Iso-Lateral Decline Press (starts 6 lb)', 'Shoulder blades back, press down and forward, squeeze 1s', 'Shrugging or letting the shoulders roll forward'),
   'Hammer Strength High Row': X('Lats', 'Biceps, Rear Delts', 'Hammer Strength', 'Beginner', 'Lat width with support', 'Lat Pulldown', 'Hammer Strength High Row', 'Pull to lower ribs, drive elbows down', 'Rowing with the lower back'),
   'Hammer Strength Row': X('Mid Back', 'Lats, Biceps', 'Hammer Strength', 'Beginner', 'Chest-supported back thickness', 'Chest Supported Row', 'Hammer Strength Iso-Lateral Low Row (starts 8 lb)', 'Chest on pad, squeeze blades', 'Heaving the weight'),
   'Hammer Strength Iso Shoulder Press': X('Front Delts', 'Triceps', 'Hammer Strength', 'Beginner', 'Iso-lateral shoulder pressing', 'Dumbbell Shoulder Press', 'Hammer Strength Iso Shoulder Press', 'Press without slamming lockout', 'Seat too low, wrists bent'),
@@ -426,9 +427,9 @@ export const PROGRAM = {
           { name: 'Rear Delt Fly', targetReps: '15-20', targetRpe: 9 },
         ], 'Third lateral-raise day of the week. Wider shoulders make the waist read smaller'),
         circuit('Core', 2, 45, [
-          { name: 'Cable Woodchop', targetReps: '10 / side', targetRpe: 8 },
+          { name: 'Pallof Press', targetReps: '10 / side', targetRpe: 8 },
           { name: 'Ab Wheel', targetReps: '8-12', targetRpe: 8 },
-        ], 'Obliques and anti-extension'),
+        ], 'Anti-rotation and anti-extension'),
       ],
       conditioning: [{ name: 'Easy Laps', detail: 'Swimming class this evening, easy to moderate.' }],
       mobility: [...POSTURE_WARMUP],
