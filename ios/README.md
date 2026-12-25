@@ -21,7 +21,7 @@ With a free Apple Account the app stops opening after 7 days, until you run it f
 
 ## Limits
 
-- iOS decides when to wake the app: at most hourly for steps, and Health data cannot be read while the iPhone is locked. Opening the app always syncs.
+- iOS decides when to wake the app: immediately for sleep/RHR/HRV, at most hourly for steps/calories, plus periodic Background App Refresh (~30–60 min) and automatic catch-up when the iPhone is unlocked after a locked-screen attempt. Keep **Settings → General → Background App Refresh** on for Recomp Health and avoid force-swiping the app closed from the app switcher. Opening the app always syncs.
 - iOS does not tell an app that you denied a Health item; that value is simply missing.
 
 `HealthPayload.swift` must match `src/sync.js` and `src/healthPull.js`; `tests/ios-health.test.mjs` checks it on macOS.

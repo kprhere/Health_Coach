@@ -167,9 +167,9 @@ async function fetchRecord(base, id, signal) {
 
 // returns { state, updatedAt, version } or null if nothing stored yet.
 // checks v2 first; when legacy is provided and v2 is empty, falls back to v1.
-export async function pullRemote(url, syncId, key, legacy = null) {
+export async function pullRemote(url, syncId, key, legacy = null, signal = AbortSignal.timeout(15000)) {
   const base = normalizeSyncUrl(url);
-  const data = await fetchRecord(base, syncId);
+  const data = await fetchRecord(base, syncId, signal);
   if (data && data.cipher) {
     const aad = syncId.startsWith('v2-') ? backupAad(syncId) : null;
     const state = await decryptJSON(key, data.cipher, aad);
@@ -178,7 +178,7 @@ export async function pullRemote(url, syncId, key, legacy = null) {
   if (legacy) {
     const v1 = typeof legacy === 'function' ? await legacy() : legacy;
     if (v1 && v1.syncId && v1.key) {
-      const legacyData = await fetchRecord(base, v1.syncId);
+      const legacyData = await fetchRecord(base, v1.syncId, signal);
       if (legacyData && legacyData.cipher) {
         const state = await decryptJSON(v1.key, legacyData.cipher);
         return { state, updatedAt: legacyData.updatedAt || 0, version: 1 };
@@ -186,6 +186,15 @@ export async function pullRemote(url, syncId, key, legacy = null) {
     }
   }
   return null;
+}
+
+// Merge a remote snapshot without mutating state when only _mergedAt changed,
+// preventing idle foreground refreshes from triggering redundant auto-pushes.
+export function mergeRemoteIfChanged(local, remoteState, mergeFn) {
+  const merged = mergeFn(local, remoteState);
+  const a = JSON.stringify({ ...local, _mergedAt: 0 });
+  const b = JSON.stringify({ ...merged, _mergedAt: 0 });
+  return a === b ? local : merged;
 }
 
 // encrypts + uploads the state, returns the updatedAt timestamp it wrote.

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import worker from '../cloudflare/src/worker.js';
 import {
   canAutoPush, decryptJSON, deleteRemote, deriveLegacySync, deriveSync,
-  encryptJSON, pullRemote, pushRemote,
+  encryptJSON, mergeRemoteIfChanged, pullRemote, pushRemote,
 } from '../src/sync.js';
 import {
   defaultState, exerciseMeta, exerciseNames, getBestPerformance, getLastSession,
@@ -462,6 +462,24 @@ test('Worker enforces security headers, health TTL/size limits, DELETE, and opti
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('mergeRemoteIfChanged ignores _mergedAt-only noise so idle refreshes never trigger redundant pushes', () => {
+  const local = defaultState();
+  local.watchLogs['2026-12-25'] = { steps: '9000' };
+  local._mergedAt = 1000;
+  const remote = structuredClone(local);
+  remote._mergedAt = 2000;
+
+  // Unchanged remote state returns the exact same local reference despite new _mergedAt.
+  const same = mergeRemoteIfChanged(local, remote, mergeSyncedState);
+  assert.equal(same, local);
+
+  // Actual remote change returns the merged state.
+  remote.watchLogs['2026-12-25'].sleepH = '7.5';
+  const changed = mergeRemoteIfChanged(local, remote, mergeSyncedState);
+  assert.notEqual(changed, local);
+  assert.equal(changed.watchLogs['2026-12-25'].sleepH, '7.5');
 });
 
 test('Vercel config enforces strict CSP and security headers with no inline scripts in index.html', () => {

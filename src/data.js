@@ -44,7 +44,7 @@ export const SETTINGS_DEFAULT = {
   proteinTarget: 205,
   waterTargetL: 3.75,
   stepsTarget: 12000,
-  healthAuto: false,                   // collect steps + calories the iPhone automation saved
+  healthAuto: true,                    // collect encrypted Apple Health totals automatically once Cloud sync is set up (device-local)
   healthShortcut: false,               // explicitly opt in to unencrypted Apple Shortcut uploads
   sleepTargetH: 7.5,
   deficitPercent: 15,                  // fat-loss deficit vs maintenance (drives all calorie + food targets)
