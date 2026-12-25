@@ -21,6 +21,7 @@ struct SyncSecrets {
         let password = Array(passphrase.utf8).map { CChar(bitPattern: $0) }
         let salt = Array("acp-sync-enc|v1".utf8)
         var derived = [UInt8](repeating: 0, count: 32)
+        defer { derived.withUnsafeMutableBytes { if let ptr = $0.baseAddress { _ = memset_s(ptr, $0.count, 0, $0.count) } } }
         let status = CCKeyDerivationPBKDF(
             CCPBKDFAlgorithm(kCCPBKDF2), password, password.count, salt, salt.count,
             CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 120_000, &derived, derived.count)
@@ -40,8 +41,14 @@ struct SyncSecrets {
     private func url(_ server: String, _ id: String) -> URL? {
         var base = server.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
-        guard let url = URL(string: "\(base)/sync/\(id)"), url.scheme == "https", url.host != nil else { return nil }
-        return url
+        guard var parts = URLComponents(string: base),
+              parts.scheme?.lowercased() == "https",
+              let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else { return nil }
+        parts.scheme = "https"
+        parts.path = "\(parts.path)/sync/\(id)"
+        return parts.url
     }
 
     // base64(iv + ciphertext + tag) of the JSON string, as decryptJSON expects.

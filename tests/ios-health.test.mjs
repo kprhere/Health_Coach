@@ -34,6 +34,11 @@ test('what the iPhone app encrypts is what the web app reads', { skip: noSwift &
     assert.equal(out.changedTotals, true);
     assert.equal(out.differentAccount, true);
     assert.equal(out.insecure, true);
+    assert.equal(out.uppercaseHttps, true);
+    assert.equal(out.rejectsUserinfo, true);
+    assert.equal(out.rejectsQuery, true);
+    assert.equal(out.rejectsFragment, true);
+    assert.equal(out.rejectsEmptyHost, true);
     assert.equal(out.dayKey, '2026-12-23');
 
     const values = new Map();

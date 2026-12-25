@@ -668,6 +668,7 @@ export function mergeSyncedState(localState, remoteState) {
     if (local.settings.syncUrl) out.settings.syncUrl = local.settings.syncUrl;
     out.settings.syncAuto = local.settings.syncAuto;
     out.settings.healthAuto = local.settings.healthAuto;
+    out.settings.healthShortcut = local.settings.healthShortcut;
   }
   if (typeof remote.version === 'number') out.version = Math.max(local.version || 0, remote.version);
 

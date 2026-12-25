@@ -7,3 +7,12 @@ preview.html
 .vercel
 .wrangler
 .env*
+**/xcuserdata/
+*.xcuserstate
+**/project.xcworkspace/
+DerivedData/
+*.mobileprovision
+*.p12
+*.cer
+*.ipa
+ios/Local.xcconfig

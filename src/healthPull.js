@@ -18,10 +18,34 @@ import { decryptJSON, deriveSync, sha256Hex } from './sync.js';
 // These only grow during a day, so a lower reading is a partial one.
 const DAY_TOTALS = ['steps', 'activeCal', 'basalCal'];
 
+// Strict https:// worker origin check: blocks cleartext http://, embedded
+// credentials, query strings and fragments before any sync id is derived/sent.
+export function normalizeHealthUrl(url) {
+  let parsed;
+  try { parsed = new URL(String(url || '').trim()); } catch { throw new Error('Sync URL must start with https://'); }
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('Sync URL must be a plain https:// address');
+  }
+  const path = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${path}`;
+}
+
+export function isValidHealthUrl(url) {
+  try { normalizeHealthUrl(url); return true; } catch { return false; }
+}
+
+// Wait for initial cloud hydration when Auto-sync is on, so an unhydrated
+// device cannot overwrite a newer manual watch correction from another device.
+export const canCollectHealth = (settings, syncPhase) => !!(
+  settings && settings.healthAuto && isValidHealthUrl(settings.syncUrl)
+  && (!settings.syncAuto || ['hydrated', 'synced'].includes(syncPhase))
+);
+
 // Everything of the address except the date the Shortcut adds at the end.
 export async function healthPrefix(url, passphrase) {
+  const base = normalizeHealthUrl(url);
   const id = (await sha256Hex(`${passphrase}|acp-health-id|v1`)).slice(0, 40);
-  return `${url.replace(/\/+$/, '')}/sync/${id}-`;
+  return `${base}/sync/${id}-`;
 }
 
 // Shortcuts may add thousands commas or a unit: "9,412 count" -> 9412.
@@ -47,24 +71,29 @@ function parseDay(raw) {
 
 // Returns [{ date, raw, patch }] for the days that have usable numbers.
 // Throws only when no day at all could be read (offline, wrong address).
-export async function fetchHealthDays(url, passphrase, dates) {
-  return (await fetchHealthReport(url, passphrase, dates)).days;
+export async function fetchHealthDays(url, passphrase, dates, options) {
+  return (await fetchHealthReport(url, passphrase, dates, options)).days;
 }
 
-export async function fetchHealthReport(url, passphrase, dates, signal = AbortSignal.timeout(15000)) {
+export async function fetchHealthReport(url, passphrase, dates, optionsOrSignal = {}) {
+  const isSignal = optionsOrSignal && typeof optionsOrSignal.aborted === 'boolean';
+  const signal = isSignal ? optionsOrSignal : (optionsOrSignal?.signal ?? AbortSignal.timeout(15000));
+  const allowPlaintext = !isSignal && !!optionsOrSignal?.allowPlaintext;
   const prefix = await healthPrefix(url, passphrase);
   const { key } = await deriveSync(passphrase);
   let responses = 0;
   const results = await Promise.allSettled(dates.map(async (date) => {
-    const res = await fetch(`${prefix}${date}`, { cache: 'no-store', signal });
+    const res = await fetch(`${prefix}${date}`, { cache: 'no-store', redirect: 'error', signal });
     if (!res.ok) throw new Error(`server ${res.status}`);
     const { cipher, found } = await res.json();
     responses++;
     if (found === false) return null;
     if (typeof cipher !== 'string') throw new Error('Missing Apple Health payload');
     // raw is always the readable text: ciphertext differs on every upload, so
-    // comparing it would make old totals look new.
-    const raw = cipher.startsWith('date=') ? cipher : await decryptJSON(key, cipher);
+    // comparing it would make old totals look new. Plaintext Shortcut payloads
+    // are rejected unless explicitly opted in so they cannot silently downgrade
+    // encrypted Recomp Health uploads.
+    const raw = (allowPlaintext && cipher.startsWith('date=')) ? cipher : await decryptJSON(key, cipher);
     if (typeof raw !== 'string') throw new Error('Invalid Apple Health payload');
     const day = parseDay(raw);
     if (!day || day.date !== date) throw new Error('Invalid Apple Health day');

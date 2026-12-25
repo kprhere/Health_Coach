@@ -45,6 +45,7 @@ export const SETTINGS_DEFAULT = {
   waterTargetL: 3.75,
   stepsTarget: 12000,
   healthAuto: false,                   // collect steps + calories the iPhone automation saved
+  healthShortcut: false,               // explicitly opt in to unencrypted Apple Shortcut uploads
   sleepTargetH: 7.5,
   deficitPercent: 15,                  // fat-loss deficit vs maintenance (drives all calorie + food targets)
   // Maintenance = BMR x this, and it OVERRIDES the scan's own TEE. The Evolt

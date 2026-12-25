@@ -43,7 +43,7 @@ import {
 import { ExerciseGuide } from './ExerciseGuide.jsx';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
-import { applyHealthDays, fetchHealthReport, healthPrefix } from './healthPull.js';
+import { applyHealthDays, canCollectHealth, fetchHealthReport, healthPrefix, isValidHealthUrl } from './healthPull.js';
 import { canAutoPush, deriveSync, pullRemote, pushRemote } from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
@@ -1774,27 +1774,38 @@ function BodyMiniStats({ ctx }) {
 // =====================================================================
 const HEALTH_TEXT = 'date=[Date]&steps=[Steps]&active=[Active]&basal=[Resting]';
 
-function HealthAutoCard({ ctx }) {
+export function HealthAutoCard({ ctx }) {
   const s = ctx.state;
   const [prefix, setPrefix] = useState('');
   const [copied, setCopied] = useState('');
   const pass = ctx.getSyncSecret();
   const url = s.settings.syncUrl;
+  const validUrl = isValidHealthUrl(url);
+  const ready = Boolean(pass && validUrl);
   const on = !!s.settings.healthAuto;
+  const shortcutOn = !!s.settings.healthShortcut;
   useEffect(() => {
     let active = true;
     setPrefix('');
-    if (pass && url) healthPrefix(url, pass).then((value) => { if (active) setPrefix(value); });
+    if (ready && shortcutOn) {
+      healthPrefix(url, pass)
+        .then((value) => { if (active) setPrefix(value); })
+        .catch(() => { if (active) setPrefix(''); });
+    }
     return () => { active = false; };
-  }, [pass, url]);
+  }, [pass, url, ready, shortcutOn]);
   const copy = async (what, text) => {
     try { await navigator.clipboard.writeText(text); setCopied(what); } catch { setCopied(''); }
   };
   return (
     <Card>
       <div className="block-tag"><span className="bar" />Automatic Apple Health imports</div>
-      {!prefix ? (
-        <div className="hint">Set up Cloud sync first (URL and passphrase). Your iPhone sends its totals through the same private worker.</div>
+      {!ready ? (
+        <div className="hint">
+          {pass && url && !validUrl
+            ? 'Cloud sync URL must be a plain https:// address before Apple Health sync can connect.'
+            : 'Set up Cloud sync first (https:// URL and passphrase). Your iPhone sends its totals through the same private worker.'}
+        </div>
       ) : (
         <>
           <p className="hint">
@@ -1802,27 +1813,38 @@ function HealthAutoCard({ ctx }) {
           </p>
           <div className="btn-row">
             <button className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => ctx.setSetting('healthAuto', !on)}><Watch size={14} /> {on ? 'Automatic is on' : 'Turn on automatic'}</button>
-            {on && <button className="btn sm" disabled={ctx.healthCheck.busy} onClick={ctx.checkHealth}>Check now</button>}
+            {on && <button className="btn sm" disabled={ctx.healthCheck.busy || !ctx.healthReady} onClick={ctx.checkHealth}>Check now</button>}
           </div>
           {on ? (
             <>
               <div className="hint" role="status">{ctx.healthCheck.message}</div>
               <details className="health-guide">
                 <summary>Set up Apple Shortcuts instead</summary>
-                <p className="hint health-note">Shortcuts sends unencrypted totals. Keep the address private. Anyone with it can read or change the totals.</p>
-                <div className="field"><label>Shortcut address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
-                <button className="btn sm" onClick={() => copy('address', prefix)}><Save size={14} /> {copied === 'address' ? 'Copied' : 'Copy address'}</button>
-                <div className="field"><label>Shortcut text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
-                <button className="btn sm" onClick={() => copy('text', HEALTH_TEXT)}><Save size={14} /> {copied === 'text' ? 'Copied' : 'Copy text'}</button>
-                <div className="health-guide">
-                  <div className="health-step"><b>1</b><span>In the Shortcuts app, make a new shortcut. Add <strong>Format Date</strong>: Current Date, Custom, <span className="num">yyyy-MM-dd</span>.</span></div>
-                  <div className="health-step"><b>2</b><span>Add <strong>Find Health Samples</strong>: Steps, Start Date is today, Source is your Apple Watch. Then <strong>Calculate Statistics</strong>: Sum. Without the Source filter, iPhone and Watch steps can be counted twice.</span></div>
-                  <div className="health-step"><b>3</b><span>Repeat step 2 for <strong>Active Energy</strong>, then for <strong>Resting Energy</strong>.</span></div>
-                  <div className="health-step"><b>4</b><span>Add <strong>Text</strong>, paste the copied text, and replace each [name] with its result from above.</span></div>
-                  <div className="health-step"><b>5</b><span>Add <strong>Get Contents of URL</strong>: paste the address and add the formatted date right after the last dash. Method <strong>PUT</strong>, Request Body <strong>JSON</strong>, one text field named <span className="num">cipher</span> with the Text from step 4.</span></div>
-                  <div className="health-step"><b>6</b><span>Run it once and allow access. Then in <strong>Automation</strong>, add “App is opened” (apps you use often) and “Charger is connected”, both set to <strong>Run Immediately</strong>, to run this shortcut.</span></div>
+                <p className="hint health-note">
+                  Shortcuts sends unencrypted totals. Anyone with the Shortcut address can read or change those totals and test weak passphrases against it, so use a long passphrase, clear your clipboard after pasting into Shortcuts, and note that records stay in your Cloudflare KV until you delete them.
+                </p>
+                <div className="btn-row" style={{ marginBottom: 8 }}>
+                  <button type="button" className={`btn sm ${shortcutOn ? 'primary' : ''}`} aria-pressed={shortcutOn} onClick={() => ctx.setSetting('healthShortcut', !shortcutOn)}>
+                    {shortcutOn ? 'Unencrypted Shortcuts on' : 'Allow unencrypted Shortcut uploads'}
+                  </button>
                 </div>
-                <div className="hint health-note">Health data may be unavailable while the iPhone is locked, so choose moments when you are using it. The app keeps the highest total for each day.</div>
+                {shortcutOn && prefix ? (
+                  <>
+                    <div className="field"><label>Shortcut address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+                    <button className="btn sm" onClick={() => copy('address', prefix)}><Save size={14} /> {copied === 'address' ? 'Copied' : 'Copy address'}</button>
+                    <div className="field"><label>Shortcut text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+                    <button className="btn sm" onClick={() => copy('text', HEALTH_TEXT)}><Save size={14} /> {copied === 'text' ? 'Copied' : 'Copy text'}</button>
+                    <div className="health-guide">
+                      <div className="health-step"><b>1</b><span>In the Shortcuts app, make a new shortcut. Add <strong>Format Date</strong>: Current Date, Custom, <span className="num">yyyy-MM-dd</span>.</span></div>
+                      <div className="health-step"><b>2</b><span>Add <strong>Find Health Samples</strong>: Steps, Start Date is today, Source is your Apple Watch. Then <strong>Calculate Statistics</strong>: Sum. Without the Source filter, iPhone and Watch steps can be counted twice.</span></div>
+                      <div className="health-step"><b>3</b><span>Repeat step 2 for <strong>Active Energy</strong>, then for <strong>Resting Energy</strong>.</span></div>
+                      <div className="health-step"><b>4</b><span>Add <strong>Text</strong>, paste the copied text, and replace each [name] with its result from above.</span></div>
+                      <div className="health-step"><b>5</b><span>Add <strong>Get Contents of URL</strong>: paste the address and add the formatted date right after the last dash. Method <strong>PUT</strong>, Request Body <strong>JSON</strong>, one text field named <span className="num">cipher</span> with the Text from step 4.</span></div>
+                      <div className="health-step"><b>6</b><span>Run it once and allow access. Then in <strong>Automation</strong>, add “App is opened” (apps you use often) and “Charger is connected”, both set to <strong>Run Immediately</strong>, to run this shortcut.</span></div>
+                    </div>
+                    <div className="hint health-note">Health data may be unavailable while the iPhone is locked, so choose moments when you are using it. The app keeps the highest total for each day.</div>
+                  </>
+                ) : null}
               </details>
             </>
           ) : null}
@@ -2623,10 +2645,25 @@ export default function BodyRecompOS() {
 
   // Automatic Apple Health totals: collect what the iPhone automation saved in
   // the last week, on launch and whenever the app comes back to the front.
+  // When Auto-sync is enabled, wait until initial cloud hydration finishes so
+  // an unhydrated device cannot overwrite a newer manual correction.
+  const healthReady = canCollectHealth(state.settings, syncPhase);
   useEffect(() => {
     const url = state.settings.syncUrl;
     const pass = getSyncSecret();
-    if (!state.settings.healthAuto || !url || !pass) return undefined;
+    if (!state.settings.healthAuto || !url || !pass) {
+      setHealthCheck({ busy: false, message: '' });
+      return undefined;
+    }
+    if (!healthReady) {
+      setHealthCheck({
+        busy: false,
+        message: !isValidHealthUrl(url)
+          ? 'Check your https:// Sync URL in Cloud sync.'
+          : 'Waiting for Cloud sync before checking Apple Health…',
+      });
+      return undefined;
+    }
     let active = true;
     let request;
     const collect = async () => {
@@ -2637,7 +2674,10 @@ export default function BodyRecompOS() {
       try {
         const today = todayKey();
         const dates = Array.from({ length: 7 }, (_, i) => addDays(today, -i));
-        const { days, failed } = await fetchHealthReport(url, pass, dates, request.signal);
+        const { days, failed } = await fetchHealthReport(url, pass, dates, {
+          signal: request.signal,
+          allowPlaintext: !!state.settings.healthShortcut,
+        });
         if (!active) return;
         setState((prev) => applyHealthDays(prev, days));
         let message = days.length
@@ -2660,7 +2700,10 @@ export default function BodyRecompOS() {
       request?.abort();
       document.removeEventListener('visibilitychange', collect);
     };
-  }, [state.settings.healthAuto, state.settings.syncUrl, syncCredentialVersion, healthRetryTick]);
+    // syncPhase is intentionally collapsed into healthReady so hydrated -> synced
+    // transitions do not trigger an extra 7-day fetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.settings.healthAuto, state.settings.healthShortcut, state.settings.syncUrl, state.settings.syncAuto, healthReady, syncCredentialVersion, healthRetryTick]);
 
   // auto-sync: debounced push a couple seconds after any change
   useEffect(() => {
@@ -2705,7 +2748,7 @@ export default function BodyRecompOS() {
     setMeal, setWatch, toggleHabit, setHabits, toggleSupplement, toggleBeverage, toggleActivity, setActivityField, setSatMode, setDayOverride, swapWorkoutDates, clearWorkoutSwap, shiftWeekFrom, clearWeekShift, dismissMissed,
     addScan, updateScan, deleteScan, setProfile, setSetting, setRestart, setExerciseNote, saveCustomExercise, deleteCustomExercise, restartCalendar, autoScanDate, recalcNow, replaceState, resetAll, loadDemo,
     doPull, doPush, syncStatus, syncBusy, syncPhase, syncLastAt, getSyncSecret,
-    healthCheck, checkHealth: () => setHealthRetryTick((tick) => tick + 1),
+    healthCheck, healthReady, checkHealth: () => setHealthRetryTick((tick) => tick + 1),
     setSyncSecret: (value) => { setSyncSecret(value); setSyncCredentialVersion((version) => version + 1); },
     syncCredentialVersion,
     selDate, setSelDate, goto: setTab,

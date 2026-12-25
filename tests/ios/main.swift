@@ -29,6 +29,11 @@ let out: [String: Any] = [
     "changedTotals": secrets.fingerprint(text) != secrets.fingerprint(text + "&exercise=3"),
     "differentAccount": try SyncSecrets(passphrase: "other").fingerprint(text) != secrets.fingerprint(text),
     "insecure": secrets.healthURL(server: "http://example.com", day: "2026-12-23") == nil,
+    "uppercaseHttps": secrets.healthURL(server: "HTTPS://worker.test/sub/", day: "2026-12-23")?.absoluteString.hasPrefix("https://worker.test/sub/sync/") == true,
+    "rejectsUserinfo": secrets.healthURL(server: "https://user:pass@worker.test", day: "2026-12-23") == nil,
+    "rejectsQuery": secrets.healthURL(server: "https://worker.test?x=1", day: "2026-12-23") == nil,
+    "rejectsFragment": secrets.healthURL(server: "https://worker.test#frag", day: "2026-12-23") == nil,
+    "rejectsEmptyHost": secrets.healthURL(server: "https://", day: "2026-12-23") == nil,
     "dayKey": HealthPayload.dayKey(Date(timeIntervalSince1970: 1_798_000_000), timeZone: TimeZone(identifier: "UTC")!),
 ]
 print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)

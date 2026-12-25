@@ -30,6 +30,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Reject committed personal signing or Xcode user files
+        run: |
+          if git grep -nE "DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER" -- ':(glob)ios/**/*.pbxproj' || git grep -n "DEVELOPMENT_TEAM" -- ':(glob)ios/**/*.xcconfig'; then
+            echo "Personal signing settings must stay in gitignored ios/Local.xcconfig" >&2
+            exit 1
+          fi
+          if [ -n "$(git ls-files '*xcuserdata*' '*.xcuserstate' '*project.xcworkspace*' 'ios/Local.xcconfig' '*.mobileprovision' '*.p12' '*.cer' '*.ipa')" ]; then
+            echo "Xcode user or signing artifacts must not be tracked in git" >&2
+            exit 1
+          fi
       - name: Check iPhone and web sync compatibility
         run: node --test tests/ios-health.test.mjs tests/health-pull.test.mjs
       - name: Build for iPhone

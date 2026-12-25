@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import worker from '../cloudflare/src/worker.js';
-import { applyHealthDays, fetchHealthDays, fetchHealthReport, healthPrefix } from '../src/healthPull.js';
+import { applyHealthDays, canCollectHealth, fetchHealthDays, fetchHealthReport, healthPrefix, isValidHealthUrl } from '../src/healthPull.js';
 import { deriveSync, encryptJSON } from '../src/sync.js';
 import { defaultState, mergeSyncedState, todayKey } from '../src/helpers.js';
 import { stampChanges } from '../src/syncMerge.js';
@@ -21,27 +21,100 @@ async function withWorker(run) {
   });
   try { await run({ phone, values }); } finally { globalThis.fetch = original; }
 }
-const pull = (dates) => fetchHealthDays(URL_, 'pass phrase', dates);
+const pull = (dates, options) => fetchHealthDays(URL_, 'pass phrase', dates, options);
+const pullShortcut = (dates) => pull(dates, { allowPlaintext: true });
 
-test('automatic collection stays opted in or out on this device after restoring another device', () => {
+test('automatic collection and Shortcut opt-in stay device-local after restoring another device', () => {
   for (const enabled of [true, false]) {
     const local = defaultState();
     local.settings.healthAuto = enabled;
+    local.settings.healthShortcut = !enabled;
     const remote = structuredClone(local);
     remote.settings.healthAuto = !enabled;
-    assert.equal(mergeSyncedState(local, stampChanges(local, remote)).settings.healthAuto, enabled);
+    remote.settings.healthShortcut = enabled;
+    const merged = mergeSyncedState(local, stampChanges(local, remote));
+    assert.equal(merged.settings.healthAuto, enabled);
+    assert.equal(merged.settings.healthShortcut, !enabled);
   }
+});
+
+test('health collection waits for initial cloud hydration when auto-sync is enabled', () => {
+  const base = { healthAuto: true, syncUrl: URL_, syncAuto: true };
+  assert.equal(canCollectHealth(base, 'connecting'), false);
+  assert.equal(canCollectHealth(base, 'restoring'), false);
+  assert.equal(canCollectHealth(base, 'failed'), false);
+  assert.equal(canCollectHealth(base, 'offline'), false);
+  assert.equal(canCollectHealth(base, 'hydrated'), true);
+  assert.equal(canCollectHealth(base, 'synced'), true);
+  assert.equal(canCollectHealth({ ...base, syncAuto: false }, 'disabled'), true);
+  assert.equal(canCollectHealth({ ...base, syncAuto: false, syncUrl: 'http://worker.test' }, 'disabled'), false);
+});
+
+test('a second device waits for cloud hydration so manual corrections are never overwritten on launch', () => withWorker(async ({ phone }) => {
+  const { key } = await deriveSync('pass phrase');
+  const now = Date.now();
+  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=5000&sleep=7.3`));
+
+  // Device A imports 7.3h sleep, then user manually corrects it to 6h and pushes to cloud.
+  const deviceAImported = stampChanges(defaultState(), applyHealthDays(defaultState(), await pull([DAY]), now - 3000), now - 3000);
+  const deviceAEdited = structuredClone(deviceAImported);
+  deviceAEdited.watchLogs[DAY].sleepH = '6';
+  const cloudSnapshot = stampChanges(deviceAImported, deviceAEdited, now - 2000);
+
+  // Device B launches with both syncAuto and healthAuto enabled.
+  const deviceB = defaultState();
+  deviceB.settings.syncUrl = URL_;
+  deviceB.settings.syncAuto = true;
+  deviceB.settings.healthAuto = true;
+  assert.equal(canCollectHealth(deviceB.settings, 'restoring'), false);
+
+  // Once cloud hydration completes, canCollectHealth unlocks and the health pull preserves 6h.
+  const hydrated = mergeSyncedState(deviceB, cloudSnapshot);
+  assert.equal(canCollectHealth(hydrated.settings, 'hydrated'), true);
+  const afterHealth = applyHealthDays(hydrated, await pull([DAY]), now);
+  assert.equal(afterHealth.watchLogs[DAY].sleepH, '6');
+  assert.equal(afterHealth.watchLogs[DAY].steps, '5000');
+}));
+
+test('unencrypted Shortcut uploads are rejected by default to prevent silent downgrade', () => withWorker(async ({ phone }) => {
+  await phone(DAY, `date=${DAY}&steps=99999&sleep=1`);
+  const defaultReport = await fetchHealthReport(URL_, 'pass phrase', [DAY]);
+  assert.deepEqual(defaultReport.days, []);
+  assert.equal(defaultReport.failed, 1);
+
+  const optedIn = await fetchHealthReport(URL_, 'pass phrase', [DAY], { allowPlaintext: true });
+  assert.equal(optedIn.failed, 0);
+  assert.equal(optedIn.days[0].patch.steps, '99999');
+}));
+
+test('rejects insecure or malformed sync URLs and disables HTTP redirects', async () => {
+  for (const bad of ['http://worker.test', 'https://user:pass@worker.test', 'https://worker.test?x=1', 'https://worker.test#frag', 'not-a-url']) {
+    assert.equal(isValidHealthUrl(bad), false);
+    await assert.rejects(() => healthPrefix(bad, 'pass phrase'));
+    await assert.rejects(() => fetchHealthReport(bad, 'pass phrase', [DAY]));
+  }
+  const original = globalThis.fetch;
+  let seenInit;
+  try {
+    globalThis.fetch = async (_input, init) => {
+      seenInit = init;
+      return new Response(JSON.stringify({ found: false }));
+    };
+    await fetchHealthReport('HTTPS://worker.test/base/', 'pass phrase', [DAY]);
+    assert.equal(seenInit.redirect, 'error');
+    assert.equal(seenInit.cache, 'no-store');
+  } finally { globalThis.fetch = original; }
 });
 
 test('a missing field in a partial upload does not erase the previous reading used to protect corrections', () => withWorker(async ({ phone }) => {
   await phone(DAY, `date=${DAY}&steps=4000&sleep=7`);
-  const state = applyHealthDays(defaultState(), await pull([DAY]));
+  const state = applyHealthDays(defaultState(), await pullShortcut([DAY]));
   state.watchLogs[DAY].sleepH = '6';
   await phone(DAY, `date=${DAY}&steps=5000`);
-  const partial = applyHealthDays(state, await pull([DAY]));
-  assert.equal(applyHealthDays(partial, await pull([DAY])), partial);
+  const partial = applyHealthDays(state, await pullShortcut([DAY]));
+  assert.equal(applyHealthDays(partial, await pullShortcut([DAY])), partial);
   await phone(DAY, `date=${DAY}&steps=6000&sleep=7`);
-  const restored = applyHealthDays(partial, await pull([DAY]));
+  const restored = applyHealthDays(partial, await pullShortcut([DAY]));
   assert.equal(restored.watchLogs[DAY].sleepH, '6');
   assert.equal(restored.watchLogs[DAY].steps, '6000');
 }));
@@ -49,9 +122,9 @@ test('a missing field in a partial upload does not erase the previous reading us
 test('invalid dates never fall back to today and malformed totals are ignored', () => withWorker(async ({ phone }) => {
   const today = todayKey();
   await phone(today, 'date=bad&steps=900');
-  assert.deepEqual(await pull([today]), []);
+  assert.deepEqual(await pullShortcut([today]), []);
   await phone(today, `date=${today}&steps=1,5&active=100-200&basal=999oops`);
-  assert.deepEqual(await pull([today]), []);
+  assert.deepEqual(await pullShortcut([today]), []);
 }));
 
 test('merging a partial reading from a second device preserves newer corrections', () => {
@@ -74,7 +147,7 @@ test('merging a partial reading from a second device preserves newer corrections
 test('the iPhone can save a day through the worker as deployed and the app reads it', () => withWorker(async ({ phone }) => {
   const res = await phone(DAY, `date=${DAY}&steps=9412&active=540.37&basal=1620`);
   assert.equal(res.status, 200);
-  const next = applyHealthDays(defaultState(), await pull([DAY, '2026-12-22']), 1000);
+  const next = applyHealthDays(defaultState(), await pullShortcut([DAY, '2026-12-22']), 1000);
   assert.equal(next.watchLogs[DAY].steps, '9412');
   assert.equal(next.watchLogs[DAY].activeCal, '540');
   assert.equal(next.watchLogs[DAY].basalCal, '1620');
@@ -91,10 +164,10 @@ test('the health address cannot collide with, or reveal, the encrypted backup', 
 
 test('commas and units from Shortcuts are accepted, junk is not', () => withWorker(async ({ phone }) => {
   await phone(DAY, `date=${DAY}&steps=9,412 count&active=540 kcal&basal=`);
-  const [day] = await pull([DAY]);
+  const [day] = await pullShortcut([DAY]);
   assert.deepEqual(day.patch, { steps: '9412', activeCal: '540' });
   await phone(DAY, `date=${DAY}&steps=&active=none`);
-  assert.deepEqual(await pull([DAY]), []);
+  assert.deepEqual(await pullShortcut([DAY]), []);
 }));
 
 test('a partial or locked-phone reading never lowers a day total', () => {
@@ -113,7 +186,7 @@ test('the same upload is applied once, so a manual correction stays', () => {
 
 test('an upload stored under the wrong day is ignored', () => withWorker(async ({ phone }) => {
   await phone(DAY, 'date=2026-12-20&steps=100');
-  assert.deepEqual(await pull([DAY]), []);
+  assert.deepEqual(await pullShortcut([DAY]), []);
 }));
 
 test('one failed day does not lose the others; a total failure is reported', async () => {
@@ -121,8 +194,8 @@ test('one failed day does not lose the others; a total failure is reported', asy
   try {
     globalThis.fetch = async (u) => (String(u).endsWith(DAY)
       ? new Response(JSON.stringify({ cipher: `date=${DAY}&steps=5` })) : new Response('', { status: 500 }));
-    assert.equal((await pull([DAY, '2026-12-22'])).length, 1);
-    const report = await fetchHealthReport(URL_, 'pass phrase', [DAY, '2026-12-22']);
+    assert.equal((await pullShortcut([DAY, '2026-12-22'])).length, 1);
+    const report = await fetchHealthReport(URL_, 'pass phrase', [DAY, '2026-12-22'], { allowPlaintext: true });
     assert.equal(report.failed, 1);
     assert.equal(report.days[0].patch.steps, '5');
     globalThis.fetch = async () => { throw new Error('offline'); };

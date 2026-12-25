@@ -6,8 +6,12 @@ Reads Apple Health and saves encrypted daily totals to your sync worker, where t
 
 You need a Mac with Xcode 16 or later, an iPhone on iOS 17 or later, and an Apple Account.
 
-1. Open `ios/RecompHealth.xcodeproj` in Xcode.
-2. Select the RecompHealth target, then **Signing & Capabilities**. Choose your team and change the bundle identifier to something unique. Do not commit either.
+1. Create a gitignored `ios/Local.xcconfig` with your personal signing settings (or pick them under **Signing & Capabilities** in Xcode without committing `project.pbxproj`):
+   ```
+   DEVELOPMENT_TEAM = YOUR_TEAM_ID
+   PRODUCT_BUNDLE_IDENTIFIER = com.yourname.recomphealth
+   ```
+2. Open `ios/RecompHealth.xcodeproj` in Xcode.
 3. Select your iPhone and press Run.
 4. In the gym app, open More → Cloud sync. Save the URL and passphrase, then use **Push to cloud** to create the encrypted backup that Recomp Health checks.
 5. Enter the same URL and passphrase in Recomp Health. Tap **Connect**, allow the Health items you want to share and check that **Last sync** shows a time.

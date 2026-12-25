@@ -8,7 +8,7 @@ enum SyncError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notSetUp: "Enter your sync URL and passphrase first."
-        case .badServer: "The sync URL must start with https://"
+        case .badServer: "The sync URL must be a plain https:// address."
         case .noBackup: "No backup found for this passphrase. Check it, and make sure cloud sync works in the gym app."
         case .wrongPassphrase: "The passphrase does not open your backup."
         case .server(let code): "The sync server answered with error \(code)."
@@ -57,7 +57,23 @@ final class HealthSync: ObservableObject {
 
     var server: String { UserDefaults.standard.string(forKey: "server") ?? "" }
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+                        newRequest _: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     private let store = HKHealthStore()
+    private let sessionDelegate = NoRedirectDelegate()
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        return URLSession(configuration: config, delegate: sessionDelegate, delegateQueue: nil)
+    }()
     private var running: Task<Void, Error>?
     private var observing = false
 
@@ -78,10 +94,11 @@ final class HealthSync: ObservableObject {
     // typo would otherwise upload to an address the gym app never reads.
     func connect(server: String, passphrase: String) async {
         await report {
-            guard !server.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
+            let cleanServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanServer.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
             let secrets = try SyncSecrets(passphrase: passphrase)
-            guard let url = secrets.backupURL(server: server) else { throw SyncError.badServer }
-            let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            guard let url = secrets.backupURL(server: cleanServer) else { throw SyncError.badServer }
+            let (data, response) = try await self.session.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             try Self.check(response)
             guard let cipher = try JSONDecoder().decode(Backup.self, from: data).cipher else { throw SyncError.noBackup }
             guard secrets.canDecrypt(cipher) else { throw SyncError.wrongPassphrase }
@@ -91,7 +108,7 @@ final class HealthSync: ObservableObject {
             // The task clears running before it completes, including on failure.
             while let upload = self.running { _ = await upload.result }
             try Passphrase.save(passphrase)
-            UserDefaults.standard.set(server, forKey: "server")
+            UserDefaults.standard.set(cleanServer, forKey: "server")
             UserDefaults.standard.removeObject(forKey: "sent")
             self.lastSync = nil
             UserDefaults.standard.removeObject(forKey: "lastSync")
@@ -127,8 +144,12 @@ final class HealthSync: ObservableObject {
         do {
             try await work()
             show("", failed: false)
-        } catch {
+        } catch let error as SyncError {
             show(error.localizedDescription, failed: true)
+        } catch is URLError {
+            show("Could not reach the sync server. Check your connection and try again.", failed: true)
+        } catch {
+            show("Sync failed. Check your settings and try again.", failed: true)
         }
     }
 
@@ -168,7 +189,7 @@ final class HealthSync: ObservableObject {
             request.httpMethod = "PUT"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(Backup(cipher: secrets.encrypt(text)))
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await self.session.data(for: request)
             try Self.check(response)
             sent[day] = receipt
             UserDefaults.standard.set(sent.filter { days[$0.key] != nil }, forKey: "sent")
