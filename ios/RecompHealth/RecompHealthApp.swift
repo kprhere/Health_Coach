@@ -3,6 +3,7 @@ import UIKit
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        HealthSync.shared.registerBackgroundTasks()
         HealthSync.shared.startObserving()
         return true
     }
@@ -48,7 +49,24 @@ struct ContentView: View {
                     LabeledContent("Last sync") {
                         if let date = sync.lastSync { Text(date, format: .dateTime.month().day().hour().minute()) } else { Text("Never") }
                     }
+                    if !sync.server.isEmpty {
+                        LabeledContent("Background sync") {
+                            if !sync.backgroundRefreshAvailable {
+                                Text("Off in Settings").foregroundStyle(.orange)
+                            } else if sync.backgroundProblem != nil {
+                                Text("Needs attention").foregroundStyle(.red)
+                            } else if sync.backgroundReady {
+                                Text("Active").foregroundStyle(.green)
+                            } else {
+                                Text("Starting…").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Button("Sync now") { run { await sync.syncNow() } }
+                    if !sync.backgroundRefreshAvailable {
+                        Text("Turn on Background App Refresh for Recomp Health in iOS Settings → General → Background App Refresh so it can sync automatically.")
+                            .foregroundStyle(.orange)
+                    }
                     if let problem = sync.backgroundProblem {
                         Text("Automatic sync is off, so open this app to sync. (\(problem))").foregroundStyle(.red)
                     }
@@ -62,7 +80,15 @@ struct ContentView: View {
             .overlay { if busy { ProgressView() } }
         }
         .onChange(of: phase, initial: true) { _, now in
-            if now == .active, !sync.server.isEmpty { Task { await sync.syncNow() } }
+            if now == .active {
+                sync.refreshBackgroundStatus()
+                if !sync.server.isEmpty {
+                    sync.startObserving()
+                    Task { await sync.syncNow() }
+                }
+            } else if now == .background {
+                sync.scheduleBackgroundRefresh()
+            }
         }
     }
 

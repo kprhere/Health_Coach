@@ -30,6 +30,15 @@ export const canCollectHealth = (settings, syncPhase) => !!(
   && (!settings.syncAuto || ['hydrated', 'synced'].includes(syncPhase))
 );
 
+// Passive wakeups (focus/visibility/pageshow/interval) respect a short cooldown
+// so rapid tab switches do not spam the worker; forced checks (mount, online
+// reconnect, manual Check now) always run immediately.
+export const AUTO_REFRESH_COOLDOWN_MS = 60_000;
+export const AUTO_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+export const shouldAutoRefresh = (lastAt, now = Date.now(), force = false, minGapMs = AUTO_REFRESH_COOLDOWN_MS) => (
+  Boolean(force) || !lastAt || (now - lastAt) >= minGapMs
+);
+
 // Everything of the address except the date the Shortcut adds at the end (v2 ID).
 export async function healthPrefix(url, passphrase) {
   const base = normalizeHealthUrl(url);

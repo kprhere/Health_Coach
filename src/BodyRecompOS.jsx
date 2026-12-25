@@ -43,8 +43,11 @@ import {
 import { ExerciseGuide } from './ExerciseGuide.jsx';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
-import { applyHealthDays, canCollectHealth, deleteHealthDays, fetchHealthReport, healthPrefix, isValidHealthUrl } from './healthPull.js';
-import { canAutoPush, deriveSync, isValidSyncUrl, pullRemote, pushRemote } from './sync.js';
+import {
+  applyHealthDays, AUTO_REFRESH_INTERVAL_MS, canCollectHealth, deleteHealthDays,
+  fetchHealthReport, healthPrefix, isValidHealthUrl, shouldAutoRefresh,
+} from './healthPull.js';
+import { canAutoPush, deriveSync, isValidSyncUrl, mergeRemoteIfChanged, pullRemote, pushRemote } from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
 import { ProgressPhotos } from './ProgressPhotos.jsx';
@@ -2584,6 +2587,9 @@ export default function BodyRecompOS() {
   const [healthRetryTick, setHealthRetryTick] = useState(0);
   const [healthCheck, setHealthCheck] = useState({ busy: false, message: '' });
   const lastPushedState = useRef('');
+  const lastHealthCheckAtRef = useRef(0);
+  const lastCloudPullAtRef = useRef(0);
+  const cloudPushInFlightRef = useRef(false);
 
   // Startup: ask iOS not to evict this app's storage, and put back the sync
   // passphrase / URL from the second copy if the first one was cleared. If the
@@ -2615,24 +2621,30 @@ export default function BodyRecompOS() {
   const pushMergedSnapshot = async (candidate) => {
     const pass = getSyncSecret();
     const url = candidate.settings.syncUrl;
-    const { syncId, key, legacy } = await deriveSync(pass);
-    let next = candidate;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const remote = await pullRemote(url, syncId, key, legacy);
-      next = remote ? mergeSyncedState(next, remote.state) : next;
-      const expectedUpdatedAt = remote && remote.version === 2 ? remote.updatedAt : 0;
-      try {
-        const at = await pushRemote(url, syncId, key, next, expectedUpdatedAt);
-        rememberCloudWrite(at);
-        const fingerprint = JSON.stringify(next);
-        lastPushedState.current = fingerprint;
-        if (fingerprint !== JSON.stringify(candidate)) setState(next);
-        return at;
-      } catch (error) {
-        if (error.code !== 'SYNC_CONFLICT' || attempt === 1) throw error;
+    cloudPushInFlightRef.current = true;
+    try {
+      const { syncId, key, legacy } = await deriveSync(pass);
+      let next = candidate;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const remote = await pullRemote(url, syncId, key, legacy);
+        next = remote ? mergeSyncedState(next, remote.state) : next;
+        const expectedUpdatedAt = remote && remote.version === 2 ? remote.updatedAt : 0;
+        try {
+          const at = await pushRemote(url, syncId, key, next, expectedUpdatedAt);
+          rememberCloudWrite(at);
+          lastCloudPullAtRef.current = Date.now();
+          const fingerprint = JSON.stringify(next);
+          lastPushedState.current = fingerprint;
+          if (fingerprint !== JSON.stringify(candidate)) setState(next);
+          return at;
+        } catch (error) {
+          if (error.code !== 'SYNC_CONFLICT' || attempt === 1) throw error;
+        }
       }
+      throw new Error('cloud changed repeatedly; retry');
+    } finally {
+      cloudPushInFlightRef.current = false;
     }
-    throw new Error('cloud changed repeatedly; retry');
   };
 
   const doPull = async () => {
@@ -2694,6 +2706,7 @@ export default function BodyRecompOS() {
           if (remote.version === 1) lastPushedState.current = '';
           rememberCloudWrite(remote.updatedAt);
         }
+        lastCloudPullAtRef.current = Date.now();
         setSyncPhase('hydrated');
         setSyncStatus({ type: 'ok', msg: remote ? 'Cloud history restored and merged.' : 'Connected. No cloud snapshot exists yet.' });
       } catch (error) {
@@ -2703,21 +2716,98 @@ export default function BodyRecompOS() {
         retryTimer = setTimeout(() => setSyncRetryTick((value) => value + 1), 30000);
       }
     };
+    const onOnlineRetry = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        setSyncRetryTick((value) => value + 1);
+      }
+    };
+    window.addEventListener('online', onOnlineRetry);
     hydrate();
-    return () => { active = false; clearTimeout(retryTimer); };
+    return () => {
+      active = false;
+      clearTimeout(retryTimer);
+      window.removeEventListener('online', onOnlineRetry);
+    };
     // state is intentionally excluded: hydration reruns only when configuration or retry changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.settings.syncAuto, state.settings.syncUrl, syncCredentialVersion, syncRetryTick]);
 
+  // Recover immediately when the network returns after an offline/failed auto-push.
+  useEffect(() => {
+    if (!state.settings.syncAuto || !['failed', 'offline'].includes(syncPhase)) return undefined;
+    const onOnlineRecover = () => setSyncRetryTick((value) => value + 1);
+    window.addEventListener('online', onOnlineRecover);
+    return () => window.removeEventListener('online', onOnlineRecover);
+  }, [state.settings.syncAuto, syncPhase]);
+
+  // Automatic foreground Cloud backup refresh: keep open tabs and Home Screen
+  // PWAs up to date across devices on resume, reconnect, and periodic intervals.
+  const cloudReady = Boolean(state.settings.syncAuto && isValidSyncUrl(state.settings.syncUrl) && ['hydrated', 'synced'].includes(syncPhase));
+  useEffect(() => {
+    if (!cloudReady) return undefined;
+    const url = state.settings.syncUrl;
+    const pass = getSyncSecret();
+    if (!pass || !url) return undefined;
+    let active = true;
+    let pulling = false;
+    let pullController = null;
+    const refreshCloud = async (force = false) => {
+      if (document.visibilityState === 'hidden' || pulling || cloudPushInFlightRef.current) return;
+      if (!shouldAutoRefresh(lastCloudPullAtRef.current, Date.now(), force)) return;
+      pulling = true;
+      pullController = new AbortController();
+      const deadline = setTimeout(() => pullController?.abort(), 15000);
+      try {
+        const { syncId, key, legacy } = await deriveSync(pass);
+        if (!active || cloudPushInFlightRef.current) return;
+        const remote = await pullRemote(url, syncId, key, legacy, pullController.signal);
+        if (!active || cloudPushInFlightRef.current) return;
+        lastCloudPullAtRef.current = Date.now();
+        if (remote) {
+          setState((local) => mergeRemoteIfChanged(local, remote.state, mergeSyncedState));
+          if (remote.version === 1) lastPushedState.current = '';
+          if (remote.updatedAt && remote.updatedAt !== syncLastAt) rememberCloudWrite(remote.updatedAt);
+        }
+      } catch {
+        // Quiet background refresh: keep local state safe and retry on next wake/online.
+      } finally {
+        clearTimeout(deadline);
+        pullController = null;
+        pulling = false;
+      }
+    };
+    const onResume = () => { refreshCloud(false); };
+    const onOnline = () => { refreshCloud(true); };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('pageshow', onResume);
+    window.addEventListener('online', onOnline);
+    const poll = setInterval(onResume, AUTO_REFRESH_INTERVAL_MS);
+    return () => {
+      active = false;
+      pullController?.abort();
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('pageshow', onResume);
+      window.removeEventListener('online', onOnline);
+      clearInterval(poll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudReady, state.settings.syncUrl, syncCredentialVersion]);
+
   // Automatic Apple Health totals: collect what the iPhone automation saved in
-  // the last week, on launch and whenever the app comes back to the front.
-  // When Auto-sync is enabled, wait until initial cloud hydration finishes so
-  // an unhydrated device cannot overwrite a newer manual correction.
+  // the last week on launch, resume (visibility/focus/pageshow), network
+  // reconnect, and periodically while visible. When Auto-sync is enabled, wait
+  // until initial cloud hydration finishes so an unhydrated device cannot
+  // overwrite a newer manual correction.
   const healthReady = canCollectHealth(state.settings, syncPhase);
   useEffect(() => {
     const url = state.settings.syncUrl;
     const pass = getSyncSecret();
     if (!state.settings.healthAuto || !url || !pass) {
+      lastHealthCheckAtRef.current = 0;
       setHealthCheck({ busy: false, message: '' });
       return undefined;
     }
@@ -2732,8 +2822,11 @@ export default function BodyRecompOS() {
     }
     let active = true;
     let request;
-    const collect = async () => {
+    let queuedRetry = false;
+    lastHealthCheckAtRef.current = 0;
+    const collect = async (force = false) => {
       if (document.visibilityState === 'hidden' || request) return;
+      if (!shouldAutoRefresh(lastHealthCheckAtRef.current, Date.now(), force)) return;
       request = new AbortController();
       const deadline = setTimeout(() => request.abort(), 15000);
       setHealthCheck({ busy: true, message: 'Checking the last 7 days…' });
@@ -2746,25 +2839,48 @@ export default function BodyRecompOS() {
         });
         if (!active) return;
         setState((prev) => applyHealthDays(prev, days));
+        if (!failed) lastHealthCheckAtRef.current = Date.now();
         let message = days.length
           ? `Latest readings for ${prettyDate(days[0].date)}. Checked at ${new Date().toLocaleTimeString()}.`
           : 'No readings yet. Sync from your iPhone, then check again.';
         if (failed) message = `Could not read ${failed} of 7 days. Check your connection and sync settings, then try again.`;
         setHealthCheck({ busy: false, message });
       } catch {
-        if (active) setHealthCheck({ busy: false, message: 'Could not reach Apple Health sync. Check your connection and sync URL, then try again.' });
+        if (active && !queuedRetry) setHealthCheck({ busy: false, message: 'Could not reach Apple Health sync. Check your connection and sync URL, then try again.' });
       } finally {
         clearTimeout(deadline);
         request = null;
+        if (active && queuedRetry) {
+          queuedRetry = false;
+          collect(true);
+        }
       }
     };
-    const timer = setTimeout(collect, 400);
-    document.addEventListener('visibilitychange', collect);
+    const timer = setTimeout(() => collect(true), 400);
+    const onResume = () => { collect(false); };
+    const onOnline = () => {
+      if (request) {
+        queuedRetry = true;
+        request.abort();
+      } else {
+        collect(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('pageshow', onResume);
+    window.addEventListener('online', onOnline);
+    const poll = setInterval(onResume, AUTO_REFRESH_INTERVAL_MS);
     return () => {
       active = false;
+      queuedRetry = false;
       clearTimeout(timer);
+      clearInterval(poll);
       request?.abort();
-      document.removeEventListener('visibilitychange', collect);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('pageshow', onResume);
+      window.removeEventListener('online', onOnline);
     };
     // syncPhase is intentionally collapsed into healthReady so hydrated -> synced
     // transitions do not trigger an extra 7-day fetch.
@@ -2779,6 +2895,7 @@ export default function BodyRecompOS() {
     if (!pass || !url) return undefined;
     const fingerprint = JSON.stringify(state);
     if (fingerprint === lastPushedState.current) return undefined;
+    let retryTimer;
     const t = setTimeout(async () => {
       setSyncStatus({ type: 'info', msg: 'Saving encrypted cloud backup…' });
       try {
@@ -2788,10 +2905,10 @@ export default function BodyRecompOS() {
       } catch (error) {
         setSyncPhase(navigator.onLine ? 'failed' : 'offline');
         setSyncStatus({ type: 'err', msg: `Cloud save failed. Local copy is safe: ${error.message}` });
-        setTimeout(() => setSyncRetryTick((value) => value + 1), 30000);
+        retryTimer = setTimeout(() => setSyncRetryTick((value) => value + 1), 30000);
       }
     }, 2500);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); clearTimeout(retryTimer); };
     // pushMergedSnapshot is deliberately bound to the current state render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, syncPhase]);

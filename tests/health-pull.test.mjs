@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 
 import worker from '../cloudflare/src/worker.js';
 import {
-  applyHealthDays, canCollectHealth, deleteHealthDays, fetchHealthDays, fetchHealthReport,
-  healthPrefix, isValidHealthUrl,
+  applyHealthDays, AUTO_REFRESH_COOLDOWN_MS, canCollectHealth, deleteHealthDays, fetchHealthDays,
+  fetchHealthReport, healthPrefix, isValidHealthUrl, shouldAutoRefresh,
 } from '../src/healthPull.js';
 import { deriveLegacySync, deriveSync, encryptJSON } from '../src/sync.js';
 import { defaultState, mergeSyncedState, todayKey } from '../src/helpers.js';
@@ -48,7 +48,9 @@ async function withWorker(run) {
 const pull = (dates, options) => fetchHealthDays(URL_, 'pass phrase', dates, options);
 const pullShortcut = (dates) => pull(dates, { allowPlaintext: true });
 
-test('automatic collection and Shortcut opt-in stay device-local after restoring another device', () => {
+test('automatic collection defaults on when Cloud sync is configured and stays device-local', () => {
+  assert.equal(defaultState().settings.healthAuto, true);
+  assert.equal(defaultState().settings.healthShortcut, false);
   for (const enabled of [true, false]) {
     const local = defaultState();
     local.settings.healthAuto = enabled;
@@ -60,6 +62,14 @@ test('automatic collection and Shortcut opt-in stay device-local after restoring
     assert.equal(merged.settings.healthAuto, enabled);
     assert.equal(merged.settings.healthShortcut, !enabled);
   }
+});
+
+test('auto-refresh throttles passive wakeups and always allows forced retries', () => {
+  const now = 1_000_000;
+  assert.equal(shouldAutoRefresh(0, now, false), true);
+  assert.equal(shouldAutoRefresh(now - 10_000, now, false), false);
+  assert.equal(shouldAutoRefresh(now - AUTO_REFRESH_COOLDOWN_MS, now, false), true);
+  assert.equal(shouldAutoRefresh(now - 1_000, now, true), true);
 });
 
 test('health collection waits for initial cloud hydration when auto-sync is enabled', () => {
