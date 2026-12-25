@@ -1,0 +1,62 @@
+name: Recomp Health
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - 'tests/ios/**'
+      - 'tests/ios-health.test.mjs'
+      - 'tests/health-pull.test.mjs'
+      - 'src/healthPull.js'
+      - 'src/helpers.js'
+      - 'src/data.js'
+      - 'src/sync.js'
+      - 'src/syncMerge.js'
+      - 'cloudflare/src/worker.js'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Reject committed personal signing or Xcode user files
+        run: |
+          if git grep -nE "DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER" -- ':(glob)ios/**/*.pbxproj' || git grep -n "DEVELOPMENT_TEAM" -- ':(glob)ios/**/*.xcconfig'; then
+            echo "Personal signing settings must stay in gitignored ios/Local.xcconfig" >&2
+            exit 1
+          fi
+          if [ -n "$(git ls-files '*xcuserdata*' '*.xcuserstate' '*project.xcworkspace*' 'ios/Local.xcconfig' '*.mobileprovision' '*.p12' '*.cer' '*.ipa')" ]; then
+            echo "Xcode user or signing artifacts must not be tracked in git" >&2
+            exit 1
+          fi
+      - name: Check iPhone and web sync compatibility
+        run: node --test tests/ios-health.test.mjs tests/health-pull.test.mjs
+      - name: Build for iPhone
+        run: |
+          xcodebuild -project ios/RecompHealth.xcodeproj -scheme RecompHealth \
+            -destination 'generic/platform=iOS' -configuration Release \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Launch Recomp Health in an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
+             | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$device"
+          xcodebuild -project ios/RecompHealth.xcodeproj -scheme RecompHealth \
+            -destination "id=$device" -configuration Debug -derivedDataPath "$RUNNER_TEMP/recomp" build
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/recomp/Build/Products/Debug-iphonesimulator/RecompHealth.app"
+          xcrun simctl launch "$device" com.example.recomphealth
+          sleep 5
+          xcrun simctl spawn "$device" launchctl list | grep -E '^[0-9]+.*com\.example\.recomphealth'

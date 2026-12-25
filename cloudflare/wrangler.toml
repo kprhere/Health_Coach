@@ -3,6 +3,13 @@
 #   npx wrangler login
 #   npx wrangler kv namespace create ACP_SYNC     # copy the returned id below
 #   npx wrangler deploy
+#
+# Optional hardening:
+#   - Set ALLOWED_ORIGINS in [vars] (comma-separated browser origins, e.g. your
+#     Vercel production URL) to restrict browser CORS; native iOS and Shortcuts
+#     clients omit Origin and continue to work.
+#   - Add a Cloudflare WAF rate-limiting rule on GET/PUT/DELETE /sync/* in the
+#     Cloudflare dashboard for account-level abuse protection.
 name = "acp-sync"
 main = "src/worker.js"
 compatibility_date = "2024-11-01"

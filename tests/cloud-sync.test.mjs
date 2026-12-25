@@ -1,19 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { readFileSync } from 'node:fs';
 import worker from '../cloudflare/src/worker.js';
-import { canAutoPush, decryptJSON, deriveSync, encryptJSON, pullRemote, pushRemote } from '../src/sync.js';
+import {
+  canAutoPush, decryptJSON, deleteRemote, deriveLegacySync, deriveSync,
+  encryptJSON, pullRemote, pushRemote,
+} from '../src/sync.js';
 import {
   defaultState, exerciseMeta, exerciseNames, getBestPerformance, getLastSession,
   duplicateLastSet, loadState, makeSet, mergeSyncedState, migrateState, muscleGroupOf, saveState,
 } from '../src/helpers.js';
 
-function memoryEnvironment() {
+function memoryEnvironment(extra = {}) {
   const values = new Map();
+  const putOptions = new Map();
   return {
+    ...extra,
+    _values: values,
+    _putOptions: putOptions,
     ACP_SYNC: {
       async get(key) { return values.get(key) ?? null; },
-      async put(key, value) { values.set(key, value); },
+      async put(key, value, opts) { values.set(key, value); putOptions.set(key, opts); },
+      async delete(key) { values.delete(key); },
     },
   };
 }
@@ -337,5 +346,152 @@ test('copied and independently edited sets survive local save and reload', () =>
     ]);
   } finally {
     globalThis.localStorage = originalStorage;
+  }
+});
+
+test('legacy v1 cloud backups migrate transparently to v2 on pull and push', async () => {
+  const env = memoryEnvironment();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => worker.fetch(new Request(input, init), env);
+  try {
+    const pass = 'legacy-migration-passphrase-1234';
+    const v1 = await deriveLegacySync(pass);
+    const v2 = await deriveSync(pass);
+    const state = { settings: { units: 'lb' }, logs: { today: ['lift'] } };
+
+    // Simulate pre-existing v1 backup in KV.
+    const v1UpdatedAt = await pushRemote('https://worker.test', v1.syncId, v1.key, state);
+    const pulledV1 = await pullRemote('https://worker.test', v2.syncId, v2.key, v2.legacy);
+    assert.equal(pulledV1.version, 1);
+    assert.equal(pulledV1.updatedAt, v1UpdatedAt);
+    assert.deepEqual(pulledV1.state, state);
+
+    // First push upgrades to v2 with expectedUpdatedAt=0 (v2 slot is empty).
+    const v2UpdatedAt = await pushRemote('https://worker.test', v2.syncId, v2.key, { ...state, upgraded: true }, 0);
+    assert.ok(env._values.get(v2.syncId).includes('"v2.'));
+    assert.equal(env._putOptions.get(v2.syncId), undefined); // backups stay permanent (no TTL)
+
+    // Subsequent pulls read v2 directly and verify AAD.
+    const pulledV2 = await pullRemote('https://worker.test', v2.syncId, v2.key, v2.legacy);
+    assert.equal(pulledV2.version, 2);
+    assert.equal(pulledV2.updatedAt, v2UpdatedAt);
+    assert.equal(pulledV2.state.upgraded, true);
+
+    // Backup ciphertext cannot decrypt with wrong AAD or with healthKey.
+    const storedCipher = JSON.parse(env._values.get(v2.syncId)).cipher;
+    await assert.rejects(() => decryptJSON(v2.key, storedCipher, 'wrong-aad'));
+    await assert.rejects(() => decryptJSON(v2.healthKey, storedCipher, v2.backupAad));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Worker enforces security headers, health TTL/size limits, DELETE, and optional ALLOWED_ORIGINS', async () => {
+  const env = memoryEnvironment({ ALLOWED_ORIGINS: 'https://coach.example/, https://preview.example' });
+  const backupId = `v2-${'a'.repeat(40)}`;
+  const healthKey = `v2-${'b'.repeat(40)}-2026-12-25`;
+
+  // OPTIONS preflight respects ALLOWED_ORIGINS (trailing slash normalized) and rejects disallowed origins.
+  let res = await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, {
+    method: 'OPTIONS', headers: { Origin: 'https://coach.example' },
+  }), env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Access-Control-Allow-Origin'), 'https://coach.example');
+  assert.match(res.headers.get('Access-Control-Allow-Methods'), /DELETE/);
+  res = await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, {
+    method: 'OPTIONS', headers: { Origin: 'https://evil.example' },
+  }), env);
+  assert.equal(res.status, 403);
+
+  // Allowed browser origin succeeds with security headers.
+  res = await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, {
+    method: 'PUT',
+    headers: { Origin: 'https://coach.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cipher: 'v2.abc' }),
+  }), env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(res.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.equal(res.headers.get('Access-Control-Allow-Origin'), 'https://coach.example');
+  assert.equal(res.headers.get('Vary'), 'Origin');
+  assert.equal(env._putOptions.get(healthKey)?.expirationTtl, 14 * 86400);
+
+  // Non-browser client (no Origin header, e.g. iPhone app) is allowed.
+  res = await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, { method: 'GET' }), env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+
+  // Disallowed browser origin is rejected with 403.
+  res = await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, {
+    method: 'GET', headers: { Origin: 'https://evil.example' },
+  }), env);
+  assert.equal(res.status, 403);
+
+  // Oversized daily health payload (> 16 KB UTF-8 bytes, including multi-byte UTF-8) is rejected with 413.
+  res = await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, {
+    method: 'PUT', body: JSON.stringify({ cipher: '😀'.repeat(5_000) }),
+  }), env);
+  assert.equal(res.status, 413);
+  res = await worker.fetch(new Request(`https://worker.test/sync/${backupId}`, {
+    method: 'PUT', body: JSON.stringify({ cipher: 'x'.repeat(17_000) }),
+  }), env);
+  assert.equal(res.status, 200);
+  assert.equal(env._putOptions.get(backupId), undefined);
+
+  // Non-numeric expectedUpdatedAt is rejected with 400 (no silent coercion to 0).
+  res = await worker.fetch(new Request(`https://worker.test/sync/${backupId}`, {
+    method: 'PUT', body: JSON.stringify({ cipher: 'v2.abc', expectedUpdatedAt: '' }),
+  }), env);
+  assert.equal(res.status, 400);
+
+  // DELETE removes stored record via deleteRemote, and 405 from older workers surfaces DELETE_UNSUPPORTED.
+  const originalFetch = globalThis.fetch;
+  try {
+    const cleanEnv = memoryEnvironment();
+    globalThis.fetch = (input, init) => worker.fetch(new Request(input, init), cleanEnv);
+    await worker.fetch(new Request(`https://worker.test/sync/${healthKey}`, {
+      method: 'PUT', body: JSON.stringify({ cipher: 'v2.abc' }),
+    }), cleanEnv);
+    assert.equal(cleanEnv._values.has(healthKey), true);
+    await deleteRemote('https://worker.test', healthKey);
+    assert.equal(cleanEnv._values.has(healthKey), false);
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'method not allowed' }), { status: 405 });
+    await assert.rejects(() => deleteRemote('https://worker.test', healthKey), (err) => err.code === 'DELETE_UNSUPPORTED');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Vercel config enforces strict CSP and security headers with no inline scripts in index.html', () => {
+  const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const globalHeaders = vercel.headers.find((rule) => rule.source === '/(.*)');
+  assert.ok(globalHeaders, 'global security headers rule exists');
+  const map = Object.fromEntries(globalHeaders.headers.map((h) => [h.key, h.value]));
+
+  const directives = Object.fromEntries(
+    map['Content-Security-Policy'].split(';').map((d) => d.trim()).filter(Boolean).map((d) => {
+      const [name, ...rest] = d.split(/\s+/);
+      return [name, rest.join(' ')];
+    }),
+  );
+  assert.equal(directives['script-src'], "'self'");
+  assert.equal(directives['frame-ancestors'], "'none'");
+  assert.equal(directives['object-src'], "'none'");
+  assert.ok('upgrade-insecure-requests' in directives);
+  assert.match(map['Strict-Transport-Security'], /max-age=\d+/);
+  assert.equal(map['X-Content-Type-Options'], 'nosniff');
+  assert.equal(map['Referrer-Policy'], 'no-referrer');
+  assert.equal(map['X-Frame-Options'], 'DENY');
+  assert.ok(map['Permissions-Policy']);
+
+  // Every <script> tag in index.html must load an external src (no inline script body).
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 2);
+  for (const [, attrs, body] of scripts) {
+    assert.match(attrs, /\bsrc=/);
+    assert.equal(body.trim(), '');
   }
 });

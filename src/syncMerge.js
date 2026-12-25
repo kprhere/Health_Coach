@@ -16,7 +16,7 @@ export const KEEP_DAYS = 120;
 const DAY_MS = 86400000;
 
 // Device-local settings never sync.
-const LOCAL_ONLY_SETTINGS = new Set(['syncUrl', 'syncAuto']);
+const LOCAL_ONLY_SETTINGS = new Set(['syncUrl', 'syncAuto', 'healthAuto', 'healthShortcut']);
 const PER_FIELD_BY_DATE = ['habitLogs', 'watchLogs', 'supplementLogs', 'activity', 'beverageLogs'];
 const PER_KEY = ['mealLogs', 'saturdayMode', 'dayOverrides', 'workoutSwaps', 'workoutShifts', 'restartWeights', 'customExercises', 'exerciseNotes', 'missedDismissed'];
 export const TRACKED_KEYS = ['settings', 'profile', 'program', 'workoutSessions', 'bodyScans', ...PER_FIELD_BY_DATE, ...PER_KEY];
@@ -158,6 +158,7 @@ export function applyStampedMerge(out, local, remote, now = Date.now()) {
     let segs;
     try { segs = JSON.parse(p); } catch { return; }
     if (!Array.isArray(segs) || !TRACKED_KEYS.includes(segs[0])) return;
+    if (segs[0] === 'settings' && LOCAL_ONLY_SETTINGS.has(segs[1])) return;
     const lS = ls[p] || 0, lD = ld[p] || 0, rS = rs[p] || 0, rD = rd[p] || 0;
     const lt = Math.max(lS, lD), rt = Math.max(rS, rD);
     if (lt === rt) return; // both unstamped, or a true tie: keep the older merge's answer

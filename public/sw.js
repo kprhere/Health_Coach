@@ -9,7 +9,7 @@
 //  - an HTML response is never cached or served for anything but a page;
 //  - the cache name changed, so activating v2 deletes anything v1 stored.
 const CACHE_NAME = 'recomp-os-v2';
-const APP_SHELL = ['./', './manifest.json', './icon.svg'];
+const APP_SHELL = ['./', './manifest.json', './icon.svg', './chunk-reload.js'];
 
 const isHtml = (response) => (response.headers.get('content-type') || '').includes('text/html');
 
