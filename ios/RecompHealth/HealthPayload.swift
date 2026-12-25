@@ -29,6 +29,12 @@ struct SyncSecrets {
     }
 
     func backupURL(server: String) -> URL? { url(server, backupID) }
+
+    // Cache only a keyed receipt. Daily measurements stay out of preferences.
+    func fingerprint(_ text: String) -> String {
+        let tag = HMAC<SHA256>.authenticationCode(for: Data("health-receipt|\(text)".utf8), using: key)
+        return Data(tag).base64EncodedString()
+    }
     func healthURL(server: String, day: String) -> URL? { url(server, "\(healthID)-\(day)") }
 
     private func url(_ server: String, _ id: String) -> URL? {
@@ -70,6 +76,26 @@ enum HealthPayload {
             return "\(name)=" + String(format: whole ? "%.0f" : "%.1f", locale: Locale(identifier: "en_US_POSIX"), rounded)
         }
         return (["date=\(day)"] + pairs).joined(separator: "&")
+    }
+
+    // Each wake date covers 6 pm the previous evening through 6 pm local time.
+    // Clip before merging so samples crossing the cutoff cannot overlap twice.
+    static func sleepByDay(_ intervals: [(Date, Date)], first: Date, end: Date,
+                           calendar: Calendar) -> [String: Double] {
+        var result: [String: Double] = [:]
+        var day = first
+        while day < end {
+            guard let stop = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day),
+                  let start = calendar.date(byAdding: .day, value: -1, to: stop),
+                  let tomorrow = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            let hours = unionHours(intervals.compactMap { from, to in
+                guard to > start, from < stop, to > from else { return nil }
+                return (max(from, start), min(to, stop))
+            })
+            if hours > 0 { result[dayKey(day, timeZone: calendar.timeZone)] = hours }
+            day = tomorrow
+        }
+        return result
     }
 
     // Watch and iPhone can both record the same sleep; count each hour once.

@@ -33,12 +33,14 @@ enum Passphrase {
     }
 
     static func save(_ value: String) throws {
-        SecItemDelete(query as CFDictionary)
-        guard !value.isEmpty else { return }
-        let add = query.merging([
+        let attributes: [CFString: Any] = [
             kSecValueData: Data(value.utf8), kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]) { $1 }
-        let status = SecItemAdd(add as CFDictionary, nil)
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            let add = query.merging(attributes) { $1 }
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 }
@@ -84,10 +86,15 @@ final class HealthSync: ObservableObject {
             guard let cipher = try JSONDecoder().decode(Backup.self, from: data).cipher else { throw SyncError.noBackup }
             guard secrets.canDecrypt(cipher) else { throw SyncError.wrongPassphrase }
 
+            try await self.store.requestAuthorization(toShare: [], read: Set(Self.allTypes))
+            // Finish any old upload before replacing its credentials and receipts.
+            // The task clears running before it completes, including on failure.
+            while let upload = self.running { _ = await upload.result }
             try Passphrase.save(passphrase)
             UserDefaults.standard.set(server, forKey: "server")
             UserDefaults.standard.removeObject(forKey: "sent")
-            try await self.store.requestAuthorization(toShare: [], read: Set(Self.allTypes))
+            self.lastSync = nil
+            UserDefaults.standard.removeObject(forKey: "lastSync")
             self.startObserving()
             try await self.sync()
         }
@@ -135,13 +142,16 @@ final class HealthSync: ObservableObject {
     // Several observers fire together; they share one run.
     private func sync() async throws {
         if let running { return try await running.value }
-        let task = Task { try await self.upload() }
+        let task = Task {
+            defer { self.running = nil }
+            try await self.upload()
+        }
         running = task
-        defer { running = nil }
         try await task.value
     }
 
     private func upload() async throws {
+        let server = self.server
         let passphrase = Passphrase.load()
         guard !server.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
         let secrets = try SyncSecrets(passphrase: passphrase)
@@ -151,7 +161,8 @@ final class HealthSync: ObservableObject {
         var sent = UserDefaults.standard.dictionary(forKey: "sent") as? [String: String] ?? [:]
         for (day, values) in days {
             let text = HealthPayload.text(day: day, values: values)
-            guard sent[day] != text else { continue }
+            let receipt = secrets.fingerprint(text)
+            guard sent[day] != receipt else { continue }
             guard let url = secrets.healthURL(server: server, day: day) else { throw SyncError.badServer }
             var request = URLRequest(url: url)
             request.httpMethod = "PUT"
@@ -159,7 +170,7 @@ final class HealthSync: ObservableObject {
             request.httpBody = try JSONEncoder().encode(Backup(cipher: secrets.encrypt(text)))
             let (_, response) = try await URLSession.shared.data(for: request)
             try Self.check(response)
-            sent[day] = text
+            sent[day] = receipt
             UserDefaults.standard.set(sent.filter { days[$0.key] != nil }, forKey: "sent")
         }
         lastSync = Date()
@@ -207,14 +218,10 @@ final class HealthSync: ObservableObject {
     private func sleepHours(from first: Date, to end: Date, _ calendar: Calendar) async throws -> [String: Double] {
         guard let start = calendar.date(byAdding: .hour, value: -6, to: first) else { return [:] }
         let samples = try await HKSampleQueryDescriptor(
-            predicates: [.categorySample(type: Self.sleepType, predicate: HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate))],
+            predicates: [.categorySample(type: Self.sleepType, predicate: HKQuery.predicateForSamples(withStart: start, end: end))],
             sortDescriptors: []).result(for: store)
         let asleep = Set(HKCategoryValueSleepAnalysis.allAsleepValues.map(\.rawValue))
-        var nights: [String: [(Date, Date)]] = [:]
-        for sample in samples where asleep.contains(sample.value) {
-            guard let wake = calendar.date(byAdding: .hour, value: 6, to: sample.startDate) else { continue }
-            nights[HealthPayload.dayKey(wake), default: []].append((sample.startDate, sample.endDate))
-        }
-        return nights.mapValues(HealthPayload.unionHours)
+        let intervals = samples.filter { asleep.contains($0.value) }.map { ($0.startDate, $0.endDate) }
+        return HealthPayload.sleepByDay(intervals, first: first, end: end, calendar: calendar)
     }
 }

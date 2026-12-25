@@ -28,6 +28,11 @@ test('what the iPhone app encrypts is what the web app reads', { skip: noSwift &
     assert.equal(out.opens, true);
     assert.equal(out.opensJunk, false);
     assert.equal(out.sleep, 4);
+    assert.deepEqual(out.nights, { '1970-01-01': 0.25, '1970-01-02': 1.25 });
+    assert.ok(!out.fingerprint.includes('steps='));
+    assert.equal(out.sameTotals, true);
+    assert.equal(out.changedTotals, true);
+    assert.equal(out.differentAccount, true);
     assert.equal(out.insecure, true);
     assert.equal(out.dayKey, '2026-12-23');
 

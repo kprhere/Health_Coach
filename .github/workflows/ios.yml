@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -33,3 +33,16 @@ jobs:
           xcodebuild -project ios/RecompHealth.xcodeproj -scheme RecompHealth \
             -destination 'generic/platform=iOS' -configuration Release \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Launch Recomp Health in an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
+             | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$device"
+          xcodebuild -project ios/RecompHealth.xcodeproj -scheme RecompHealth \
+            -destination "id=$device" -configuration Debug -derivedDataPath "$RUNNER_TEMP/recomp" build
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/recomp/Build/Products/Debug-iphonesimulator/RecompHealth.app"
+          xcrun simctl launch "$device" com.example.recomphealth
+          sleep 5
+          xcrun simctl spawn "$device" launchctl list | grep -E '^[0-9]+.*com\.example\.recomphealth'
