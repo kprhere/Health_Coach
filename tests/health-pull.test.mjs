@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import worker from '../cloudflare/src/worker.js';
-import { applyHealthDays, fetchHealthDays, healthPrefix } from '../src/healthPull.js';
+import { applyHealthDays, fetchHealthDays, fetchHealthReport, healthPrefix } from '../src/healthPull.js';
 import { deriveSync, encryptJSON } from '../src/sync.js';
-import { defaultState } from '../src/helpers.js';
+import { defaultState, mergeSyncedState, todayKey } from '../src/helpers.js';
+import { stampChanges } from '../src/syncMerge.js';
 
 const URL_ = 'https://worker.test/';
 const DAY = '2026-12-23';
@@ -21,6 +22,54 @@ async function withWorker(run) {
   try { await run({ phone, values }); } finally { globalThis.fetch = original; }
 }
 const pull = (dates) => fetchHealthDays(URL_, 'pass phrase', dates);
+
+test('automatic collection stays opted in or out on this device after restoring another device', () => {
+  for (const enabled of [true, false]) {
+    const local = defaultState();
+    local.settings.healthAuto = enabled;
+    const remote = structuredClone(local);
+    remote.settings.healthAuto = !enabled;
+    assert.equal(mergeSyncedState(local, stampChanges(local, remote)).settings.healthAuto, enabled);
+  }
+});
+
+test('a missing field in a partial upload does not erase the previous reading used to protect corrections', () => withWorker(async ({ phone }) => {
+  await phone(DAY, `date=${DAY}&steps=4000&sleep=7`);
+  const state = applyHealthDays(defaultState(), await pull([DAY]));
+  state.watchLogs[DAY].sleepH = '6';
+  await phone(DAY, `date=${DAY}&steps=5000`);
+  const partial = applyHealthDays(state, await pull([DAY]));
+  assert.equal(applyHealthDays(partial, await pull([DAY])), partial);
+  await phone(DAY, `date=${DAY}&steps=6000&sleep=7`);
+  const restored = applyHealthDays(partial, await pull([DAY]));
+  assert.equal(restored.watchLogs[DAY].sleepH, '6');
+  assert.equal(restored.watchLogs[DAY].steps, '6000');
+}));
+
+test('invalid dates never fall back to today and malformed totals are ignored', () => withWorker(async ({ phone }) => {
+  const today = todayKey();
+  await phone(today, 'date=bad&steps=900');
+  assert.deepEqual(await pull([today]), []);
+  await phone(today, `date=${today}&steps=1,5&active=100-200&basal=999oops`);
+  assert.deepEqual(await pull([today]), []);
+}));
+
+test('merging a partial reading from a second device preserves newer corrections', () => {
+  const now = Date.now();
+  function upload(state, patch, at) {
+    const raw = new URLSearchParams({ date: DAY, ...patch }).toString();
+    return stampChanges(state, applyHealthDays(state, [{ date: DAY, raw, patch }], at), at);
+  }
+  const base = upload(defaultState(), { steps: '4000', sleepH: '7' }, now - 4000);
+  const remote = upload(base, { steps: '5000' }, now - 3000);
+  const local = upload(base, { steps: '6000', sleepH: '8' }, now - 2000);
+  const edited = structuredClone(local);
+  edited.watchLogs[DAY].sleepH = '6';
+  const merged = mergeSyncedState(stampChanges(local, edited, now - 1000), remote);
+  const latest = upload(merged, { steps: '7000', sleepH: '8' }, now);
+  assert.equal(latest.watchLogs[DAY].sleepH, '6');
+  assert.equal(latest.watchLogs[DAY].steps, '7000');
+});
 
 test('the iPhone can save a day through the worker as deployed and the app reads it', () => withWorker(async ({ phone }) => {
   const res = await phone(DAY, `date=${DAY}&steps=9412&active=540.37&basal=1620`);
@@ -73,6 +122,9 @@ test('one failed day does not lose the others; a total failure is reported', asy
     globalThis.fetch = async (u) => (String(u).endsWith(DAY)
       ? new Response(JSON.stringify({ cipher: `date=${DAY}&steps=5` })) : new Response('', { status: 500 }));
     assert.equal((await pull([DAY, '2026-12-22'])).length, 1);
+    const report = await fetchHealthReport(URL_, 'pass phrase', [DAY, '2026-12-22']);
+    assert.equal(report.failed, 1);
+    assert.equal(report.days[0].patch.steps, '5');
     globalThis.fetch = async () => { throw new Error('offline'); };
     await assert.rejects(() => pull([DAY]));
   } finally { globalThis.fetch = original; }
@@ -105,4 +157,6 @@ test('a day encrypted with another passphrase is ignored', () => withWorker(asyn
   const { key } = await deriveSync('someone else');
   await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=1`));
   assert.deepEqual(await pull([DAY, '2026-12-22']), []);
+  const report = await fetchHealthReport(URL_, 'pass phrase', [DAY, '2026-12-22']);
+  assert.equal(report.failed, 1);
 }));

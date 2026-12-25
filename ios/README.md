@@ -9,8 +9,9 @@ You need a Mac with Xcode 16 or later, an iPhone on iOS 17 or later, and an Appl
 1. Open `ios/RecompHealth.xcodeproj` in Xcode.
 2. Select the RecompHealth target, then **Signing & Capabilities**. Choose your team and change the bundle identifier to something unique. Do not commit either.
 3. Select your iPhone and press Run.
-4. In the app, enter the sync URL and passphrase from the gym app (More → Cloud sync), tap **Connect** and allow all Health items.
-5. In the gym app, More → Apple Health sync → **Turn on automatic**.
+4. In the gym app, open More → Cloud sync. Save the URL and passphrase, then use **Push to cloud** to create the encrypted backup that Recomp Health checks.
+5. Enter the same URL and passphrase in Recomp Health. Tap **Connect**, allow the Health items you want to share and check that **Last sync** shows a time.
+6. In the gym app, open More → Apple Health sync → **Turn on automatic**. Tap **Check now** after a new upload. Compare the readings in Body → Apple Health & Watch with the Health app on your iPhone.
 
 With a free Apple Account the app stops opening after 7 days, until you run it from Xcode again. A paid Apple Developer Program membership extends that to about a year.
 

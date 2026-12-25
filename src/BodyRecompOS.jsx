@@ -43,7 +43,7 @@ import {
 import { ExerciseGuide } from './ExerciseGuide.jsx';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
-import { applyHealthDays, fetchHealthDays, healthPrefix } from './healthPull.js';
+import { applyHealthDays, fetchHealthReport, healthPrefix } from './healthPull.js';
 import { canAutoPush, deriveSync, pullRemote, pushRemote } from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
@@ -1790,34 +1790,40 @@ function HealthAutoCard({ ctx }) {
   const copy = async (what, text) => {
     try { await navigator.clipboard.writeText(text); setCopied(what); } catch { setCopied(''); }
   };
-  const last = s.lastHealthSync || {};
   return (
     <Card>
-      <div className="block-tag"><span className="bar" />Automatic steps and calories</div>
+      <div className="block-tag"><span className="bar" />Automatic Apple Health imports</div>
       {!prefix ? (
         <div className="hint">Set up Cloud sync first (URL and passphrase). Your iPhone sends its totals through the same private worker.</div>
       ) : (
         <>
-          <p style={{ margin: '0 0 10px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--muted)' }}>
-            Your iPhone saves the day's totals to your own sync worker, and this app collects them each time it opens. The Recomp Health iPhone app encrypts them with your sync passphrase and needs only that passphrase and your sync URL. The Shortcut below is the option without an app; it cannot encrypt, so keep its address private: anyone who has it can read or change those totals.
+          <p className="hint">
+            In Recomp Health on your iPhone, connect with your Cloud sync URL and passphrase. This app checks the last 7 days of encrypted steps, calories, sleep, resting heart rate and HRV when you open it.
           </p>
-          <button className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => ctx.setSetting('healthAuto', !on)}><Watch size={14} /> {on ? 'Automatic is on' : 'Turn on automatic'}</button>
+          <div className="btn-row">
+            <button className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => ctx.setSetting('healthAuto', !on)}><Watch size={14} /> {on ? 'Automatic is on' : 'Turn on automatic'}</button>
+            {on && <button className="btn sm" disabled={ctx.healthCheck.busy} onClick={ctx.checkHealth}>Check now</button>}
+          </div>
           {on ? (
             <>
-              <div className="hint">{last.at ? `Last received: ${prettyDate(last.date)}, collected ${new Date(last.at).toLocaleString()}.` : 'Nothing received yet. Sync once from the iPhone app or the Shortcut, then reopen this app.'}</div>
-              <div className="field"><label>Shortcut address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
-              <button className="btn sm" onClick={() => copy('address', prefix)}><Save size={14} /> {copied === 'address' ? 'Copied' : 'Copy address'}</button>
-              <div className="field"><label>Shortcut text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
-              <button className="btn sm" onClick={() => copy('text', HEALTH_TEXT)}><Save size={14} /> {copied === 'text' ? 'Copied' : 'Copy text'}</button>
-              <div className="health-guide">
-                <div className="health-step"><b>1</b><span>In the Shortcuts app, make a new shortcut. Add <strong>Format Date</strong>: Current Date, Custom, <span className="num">yyyy-MM-dd</span>.</span></div>
-                <div className="health-step"><b>2</b><span>Add <strong>Find Health Samples</strong>: Steps, Start Date is today, Source is your Apple Watch. Then <strong>Calculate Statistics</strong>: Sum. Without the Source filter, iPhone and Watch steps can be counted twice.</span></div>
-                <div className="health-step"><b>3</b><span>Repeat step 2 for <strong>Active Energy</strong>, then for <strong>Resting Energy</strong>.</span></div>
-                <div className="health-step"><b>4</b><span>Add <strong>Text</strong>, paste the copied text, and replace each [name] with its result from above.</span></div>
-                <div className="health-step"><b>5</b><span>Add <strong>Get Contents of URL</strong>: paste the address and add the formatted date right after the last dash. Method <strong>PUT</strong>, Request Body <strong>JSON</strong>, one text field named <span className="num">cipher</span> with the Text from step 4.</span></div>
-                <div className="health-step"><b>6</b><span>Run it once and allow access. Then in <strong>Automation</strong>, add “App is opened” (apps you use often) and “Charger is connected”, both set to <strong>Run Immediately</strong>, to run this shortcut.</span></div>
-              </div>
-              <div className="hint health-note">Health data may be unavailable while the iPhone is locked, so choose moments when you are using it. The app keeps the highest total for each day.</div>
+              <div className="hint" role="status">{ctx.healthCheck.message}</div>
+              <details className="health-guide">
+                <summary>Set up Apple Shortcuts instead</summary>
+                <p className="hint health-note">Shortcuts sends unencrypted totals. Keep the address private. Anyone with it can read or change the totals.</p>
+                <div className="field"><label>Shortcut address (add the date at the end)</label><input className="input mono" aria-label="Health address" readOnly value={prefix} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+                <button className="btn sm" onClick={() => copy('address', prefix)}><Save size={14} /> {copied === 'address' ? 'Copied' : 'Copy address'}</button>
+                <div className="field"><label>Shortcut text</label><input className="input mono" aria-label="Health text" readOnly value={HEALTH_TEXT} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} /></div>
+                <button className="btn sm" onClick={() => copy('text', HEALTH_TEXT)}><Save size={14} /> {copied === 'text' ? 'Copied' : 'Copy text'}</button>
+                <div className="health-guide">
+                  <div className="health-step"><b>1</b><span>In the Shortcuts app, make a new shortcut. Add <strong>Format Date</strong>: Current Date, Custom, <span className="num">yyyy-MM-dd</span>.</span></div>
+                  <div className="health-step"><b>2</b><span>Add <strong>Find Health Samples</strong>: Steps, Start Date is today, Source is your Apple Watch. Then <strong>Calculate Statistics</strong>: Sum. Without the Source filter, iPhone and Watch steps can be counted twice.</span></div>
+                  <div className="health-step"><b>3</b><span>Repeat step 2 for <strong>Active Energy</strong>, then for <strong>Resting Energy</strong>.</span></div>
+                  <div className="health-step"><b>4</b><span>Add <strong>Text</strong>, paste the copied text, and replace each [name] with its result from above.</span></div>
+                  <div className="health-step"><b>5</b><span>Add <strong>Get Contents of URL</strong>: paste the address and add the formatted date right after the last dash. Method <strong>PUT</strong>, Request Body <strong>JSON</strong>, one text field named <span className="num">cipher</span> with the Text from step 4.</span></div>
+                  <div className="health-step"><b>6</b><span>Run it once and allow access. Then in <strong>Automation</strong>, add “App is opened” (apps you use often) and “Charger is connected”, both set to <strong>Run Immediately</strong>, to run this shortcut.</span></div>
+                </div>
+                <div className="hint health-note">Health data may be unavailable while the iPhone is locked, so choose moments when you are using it. The app keeps the highest total for each day.</div>
+              </details>
             </>
           ) : null}
         </>
@@ -2493,6 +2499,8 @@ export default function BodyRecompOS() {
   });
   const [syncCredentialVersion, setSyncCredentialVersion] = useState(0);
   const [syncRetryTick, setSyncRetryTick] = useState(0);
+  const [healthRetryTick, setHealthRetryTick] = useState(0);
+  const [healthCheck, setHealthCheck] = useState({ busy: false, message: '' });
   const lastPushedState = useRef('');
 
   // Startup: ask iOS not to evict this app's storage, and put back the sync
@@ -2620,22 +2628,39 @@ export default function BodyRecompOS() {
     const pass = getSyncSecret();
     if (!state.settings.healthAuto || !url || !pass) return undefined;
     let active = true;
-    let last = 0;
+    let request;
     const collect = async () => {
-      if (document.visibilityState === 'hidden' || Date.now() - last < 60000) return;
-      last = Date.now();
+      if (document.visibilityState === 'hidden' || request) return;
+      request = new AbortController();
+      const deadline = setTimeout(() => request.abort(), 15000);
+      setHealthCheck({ busy: true, message: 'Checking the last 7 days…' });
       try {
-        const days = await fetchHealthDays(url, pass, Array.from({ length: 7 }, (_, i) => addDays(todayKey(), -i)));
-        if (active) setState((prev) => applyHealthDays(prev, days));
-      } catch (error) {
-        last = 0; // offline: try again next time the app is opened
-        console.warn('Recomp OS: Apple Health totals could not be collected.', error);
+        const today = todayKey();
+        const dates = Array.from({ length: 7 }, (_, i) => addDays(today, -i));
+        const { days, failed } = await fetchHealthReport(url, pass, dates, request.signal);
+        if (!active) return;
+        setState((prev) => applyHealthDays(prev, days));
+        let message = days.length
+          ? `Latest readings for ${prettyDate(days[0].date)}. Checked at ${new Date().toLocaleTimeString()}.`
+          : 'No readings yet. Sync from your iPhone, then check again.';
+        if (failed) message = `Could not read ${failed} of 7 days. Check your connection and sync settings, then try again.`;
+        setHealthCheck({ busy: false, message });
+      } catch {
+        if (active) setHealthCheck({ busy: false, message: 'Could not reach Apple Health sync. Check your connection and sync URL, then try again.' });
+      } finally {
+        clearTimeout(deadline);
+        request = null;
       }
     };
-    collect();
+    const timer = setTimeout(collect, 400);
     document.addEventListener('visibilitychange', collect);
-    return () => { active = false; document.removeEventListener('visibilitychange', collect); };
-  }, [state.settings.healthAuto, state.settings.syncUrl, syncCredentialVersion]);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      request?.abort();
+      document.removeEventListener('visibilitychange', collect);
+    };
+  }, [state.settings.healthAuto, state.settings.syncUrl, syncCredentialVersion, healthRetryTick]);
 
   // auto-sync: debounced push a couple seconds after any change
   useEffect(() => {
@@ -2680,6 +2705,7 @@ export default function BodyRecompOS() {
     setMeal, setWatch, toggleHabit, setHabits, toggleSupplement, toggleBeverage, toggleActivity, setActivityField, setSatMode, setDayOverride, swapWorkoutDates, clearWorkoutSwap, shiftWeekFrom, clearWeekShift, dismissMissed,
     addScan, updateScan, deleteScan, setProfile, setSetting, setRestart, setExerciseNote, saveCustomExercise, deleteCustomExercise, restartCalendar, autoScanDate, recalcNow, replaceState, resetAll, loadDemo,
     doPull, doPush, syncStatus, syncBusy, syncPhase, syncLastAt, getSyncSecret,
+    healthCheck, checkHealth: () => setHealthRetryTick((tick) => tick + 1),
     setSyncSecret: (value) => { setSyncSecret(value); setSyncCredentialVersion((version) => version + 1); },
     syncCredentialVersion,
     selDate, setSelDate, goto: setTab,

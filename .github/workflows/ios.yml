@@ -8,7 +8,11 @@ on:
       - 'tests/ios-health.test.mjs'
       - 'tests/health-pull.test.mjs'
       - 'src/healthPull.js'
+      - 'src/helpers.js'
+      - 'src/data.js'
       - 'src/sync.js'
+      - 'src/syncMerge.js'
+      - 'cloudflare/src/worker.js'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
 

@@ -29,8 +29,9 @@ function cleanNumbers(text) {
   const params = new URLSearchParams(text);
   for (const [key, value] of [...params]) {
     if (key === 'date') continue;
-    const number = parseFloat(value.replace(/,/g, ''));
-    if (Number.isFinite(number)) params.set(key, String(Math.round(number * 10) / 10)); else params.delete(key);
+    const match = value.trim().match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*(?:counts?|steps?|kcal|cal|bpm|ms|hours?|h))?$/i);
+    if (match) params.set(key, match[1].replace(/,/g, ''));
+    else params.delete(key);
   }
   return params.toString();
 }
@@ -38,7 +39,7 @@ function cleanNumbers(text) {
 // "date=2026-12-23&steps=9412" -> { date, patch }, or null if nothing is usable.
 function parseDay(raw) {
   const parsed = parseHealthParams(cleanNumbers(raw));
-  if (!parsed) return null;
+  if (!parsed || new URLSearchParams(raw).get('date') !== parsed.date) return null;
   const patch = { ...parsed.patch };
   DAY_TOTALS.forEach((key) => { if (key in patch) patch[key] = String(Math.round(Number(patch[key]))); });
   return { date: parsed.date, patch };
@@ -47,42 +48,56 @@ function parseDay(raw) {
 // Returns [{ date, raw, patch }] for the days that have usable numbers.
 // Throws only when no day at all could be read (offline, wrong address).
 export async function fetchHealthDays(url, passphrase, dates) {
+  return (await fetchHealthReport(url, passphrase, dates)).days;
+}
+
+export async function fetchHealthReport(url, passphrase, dates, signal = AbortSignal.timeout(15000)) {
   const prefix = await healthPrefix(url, passphrase);
   const { key } = await deriveSync(passphrase);
+  let responses = 0;
   const results = await Promise.allSettled(dates.map(async (date) => {
-    const res = await fetch(`${prefix}${date}`, { cache: 'no-store' });
+    const res = await fetch(`${prefix}${date}`, { cache: 'no-store', signal });
     if (!res.ok) throw new Error(`server ${res.status}`);
-    const { cipher } = await res.json();
-    if (typeof cipher !== 'string') return null;
+    const { cipher, found } = await res.json();
+    responses++;
+    if (found === false) return null;
+    if (typeof cipher !== 'string') throw new Error('Missing Apple Health payload');
     // raw is always the readable text: ciphertext differs on every upload, so
     // comparing it would make old totals look new.
-    let raw = cipher;
-    if (!cipher.startsWith('date=')) {
-      try { raw = String(await decryptJSON(key, cipher)); } catch { return null; }
-    }
+    const raw = cipher.startsWith('date=') ? cipher : await decryptJSON(key, cipher);
+    if (typeof raw !== 'string') throw new Error('Invalid Apple Health payload');
     const day = parseDay(raw);
-    return day && day.date === date ? { ...day, raw } : null;
+    if (!day || day.date !== date) throw new Error('Invalid Apple Health day');
+    return { ...day, raw };
   }));
-  if (results.every((r) => r.status === 'rejected')) throw results[0].reason;
-  return results.map((r) => r.value).filter(Boolean);
+  if (dates.length && !responses) throw results[0].reason;
+  return {
+    days: results.map((r) => r.value).filter(Boolean),
+    failed: results.filter((r) => r.status === 'rejected').length,
+  };
 }
 
 // Merges uploads into the watch logs. Only values that changed since the last
 // upload are applied, so a value the user corrects by hand stays until the
 // phone sends a different one.
 export function applyHealthDays(state, days, at = Date.now()) {
-  const fresh = days.filter(({ date, raw }) => state.watchLogs?.[date]?.autoRaw !== raw);
-  if (!fresh.length) return state;
   const watchLogs = { ...state.watchLogs };
-  for (const { date, raw, patch } of fresh) {
+  let newest;
+  for (const { date, raw, patch } of days) {
     const old = watchLogs[date] || {};
+    if (old.autoRaw === raw) continue;
     const seen = (old.autoRaw && parseDay(old.autoRaw)?.patch) || {};
     const changed = Object.fromEntries(Object.entries(patch).filter(([key, value]) => seen[key] !== value));
-    const next = { ...old, ...changed, autoRaw: raw };
+    if (!Object.keys(changed).length) continue;
+    // One field keeps the complete baseline together during cross-device merges.
+    // A partial upload must not erase the previous reading for an omitted field.
+    const autoRaw = new URLSearchParams({ date, ...seen, ...patch }).toString();
+    const next = { ...old, ...changed, autoRaw };
     DAY_TOTALS.forEach((key) => { if (Number(old[key]) > Number(next[key])) next[key] = old[key]; });
     watchLogs[date] = next;
+    if (!newest || date > newest.date) newest = { date, patch: changed };
   }
-  const newest = fresh.reduce((a, b) => (b.date > a.date ? b : a));
+  if (!newest) return state;
   const fields = Object.keys(newest.patch);
   return { ...state, watchLogs, lastHealthSync: { at, date: newest.date, count: fields.length, fields } };
 }
