@@ -5,61 +5,109 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 
-struct SyncSecrets {
+private func pbkdf2Key(passphrase: String, salt: String, iterations: UInt32) throws -> SymmetricKey {
+    var password = Array(passphrase.utf8).map { CChar(bitPattern: $0) }
+    let saltBytes = Array(salt.utf8)
+    var derived = [UInt8](repeating: 0, count: 32)
+    defer {
+        password.withUnsafeMutableBytes { if let ptr = $0.baseAddress { _ = memset_s(ptr, $0.count, 0, $0.count) } }
+        derived.withUnsafeMutableBytes { if let ptr = $0.baseAddress { _ = memset_s(ptr, $0.count, 0, $0.count) } }
+    }
+    let status = CCKeyDerivationPBKDF(
+        CCPBKDFAlgorithm(kCCPBKDF2), password, password.count, saltBytes, saltBytes.count,
+        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), iterations, &derived, derived.count)
+    guard status == kCCSuccess else { throw CocoaError(.coderInvalidValue) }
+    return SymmetricKey(data: derived)
+}
+
+func makeSyncURL(server: String, id: String) -> URL? {
+    var base = server.trimmingCharacters(in: .whitespacesAndNewlines)
+    while base.hasSuffix("/") { base.removeLast() }
+    guard var parts = URLComponents(string: base),
+          parts.scheme?.lowercased() == "https",
+          let host = parts.host, !host.isEmpty,
+          parts.user == nil, parts.password == nil,
+          parts.query == nil, parts.fragment == nil else { return nil }
+    parts.scheme = "https"
+    parts.path = "\(parts.path)/sync/\(id)"
+    return parts.url
+}
+
+// Hardened v2 sync secrets: PBKDF2-HMAC-SHA256 (600,000 iterations) master key
+// expanded with HKDF-SHA256 into independent IDs, AES-GCM keys, and receipt key.
+struct SyncSecrets: Sendable {
+    static let prefix = "v2."
     let backupID: String
     let healthID: String
-    private let key: SymmetricKey
+    private let backupKey: SymmetricKey
+    private let healthKey: SymmetricKey
+    private let receiptKey: SymmetricKey
 
     init(passphrase: String) throws {
-        func id(_ purpose: String) -> String {
-            let hash = SHA256.hash(data: Data("\(passphrase)|\(purpose)|v1".utf8))
-            return String(hash.map { String(format: "%02x", $0) }.joined().prefix(40))
+        let master = try pbkdf2Key(passphrase: passphrase, salt: "acp-sync-master|v2", iterations: 600_000)
+        let hkdfSalt = Data("acp-hkdf|v2".utf8)
+        func derive(_ info: String, bytes: Int = 32) -> SymmetricKey {
+            HKDF<SHA256>.deriveKey(
+                inputKeyMaterial: master, salt: hkdfSalt,
+                info: Data(info.utf8), outputByteCount: bytes)
         }
-        backupID = id("acp-sync-id")
-        healthID = id("acp-health-id")
-
-        let password = Array(passphrase.utf8).map { CChar(bitPattern: $0) }
-        let salt = Array("acp-sync-enc|v1".utf8)
-        var derived = [UInt8](repeating: 0, count: 32)
-        defer { derived.withUnsafeMutableBytes { if let ptr = $0.baseAddress { _ = memset_s(ptr, $0.count, 0, $0.count) } } }
-        let status = CCKeyDerivationPBKDF(
-            CCPBKDFAlgorithm(kCCPBKDF2), password, password.count, salt, salt.count,
-            CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 120_000, &derived, derived.count)
-        guard status == kCCSuccess else { throw CocoaError(.coderInvalidValue) }
-        key = SymmetricKey(data: derived)
+        func deriveID(_ info: String) -> String {
+            let idKey = derive(info, bytes: 20)
+            let hex = idKey.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+            return "v2-\(hex)"
+        }
+        backupID = deriveID("backup-id")
+        healthID = deriveID("health-id")
+        backupKey = derive("backup-enc")
+        healthKey = derive("health-enc")
+        receiptKey = derive("health-receipt")
     }
 
-    func backupURL(server: String) -> URL? { url(server, backupID) }
+    func backupURL(server: String) -> URL? { makeSyncURL(server: server, id: backupID) }
+    func healthURL(server: String, day: String) -> URL? { makeSyncURL(server: server, id: "\(healthID)-\(day)") }
+
+    func backupAAD() -> Data { Data("acp-backup|v2|\(backupID)".utf8) }
+    func healthAAD(day: String) -> Data { Data("acp-health|v2|\(healthID)|\(day)".utf8) }
 
     // Cache only a keyed receipt. Daily measurements stay out of preferences.
     func fingerprint(_ text: String) -> String {
-        let tag = HMAC<SHA256>.authenticationCode(for: Data("health-receipt|\(text)".utf8), using: key)
+        let tag = HMAC<SHA256>.authenticationCode(for: Data("health-receipt|\(text)".utf8), using: receiptKey)
         return Data(tag).base64EncodedString()
     }
-    func healthURL(server: String, day: String) -> URL? { url(server, "\(healthID)-\(day)") }
 
-    private func url(_ server: String, _ id: String) -> URL? {
-        var base = server.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        guard var parts = URLComponents(string: base),
-              parts.scheme?.lowercased() == "https",
-              let host = parts.host, !host.isEmpty,
-              parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil else { return nil }
-        parts.scheme = "https"
-        parts.path = "\(parts.path)/sync/\(id)"
-        return parts.url
-    }
-
-    // base64(iv + ciphertext + tag) of the JSON string, as decryptJSON expects.
-    func encrypt(_ text: String) throws -> String {
-        let box = try AES.GCM.seal(JSONEncoder().encode(text), using: key)
+    // "v2." + base64(iv + ciphertext + tag) of the JSON string, bound to healthID + day via AAD.
+    func encrypt(_ text: String, day: String) throws -> String {
+        let box = try AES.GCM.seal(JSONEncoder().encode(text), using: healthKey, authenticating: healthAAD(day: day))
         guard let combined = box.combined else { throw CocoaError(.coderInvalidValue) }
-        return combined.base64EncodedString()
+        return Self.prefix + combined.base64EncodedString()
     }
 
     func canDecrypt(_ cipher: String) -> Bool {
-        guard let data = Data(base64Encoded: cipher), let box = try? AES.GCM.SealedBox(combined: data) else { return false }
+        guard cipher.hasPrefix(Self.prefix),
+              let data = Data(base64Encoded: String(cipher.dropFirst(Self.prefix.count))),
+              let box = try? AES.GCM.SealedBox(combined: data) else { return false }
+        return (try? AES.GCM.open(box, using: backupKey, authenticating: backupAAD())) != nil
+    }
+}
+
+// Legacy v1 read-only verifier used during Connect when an account's backup
+// has not yet been upgraded from v1 to v2 by the web app.
+struct LegacySyncSecrets: Sendable {
+    let backupID: String
+    private let key: SymmetricKey
+
+    init(passphrase: String) throws {
+        let hash = SHA256.hash(data: Data("\(passphrase)|acp-sync-id|v1".utf8))
+        backupID = String(hash.map { String(format: "%02x", $0) }.joined().prefix(40))
+        key = try pbkdf2Key(passphrase: passphrase, salt: "acp-sync-enc|v1", iterations: 120_000)
+    }
+
+    func backupURL(server: String) -> URL? { makeSyncURL(server: server, id: backupID) }
+
+    func canDecrypt(_ cipher: String) -> Bool {
+        guard !cipher.hasPrefix(SyncSecrets.prefix),
+              let data = Data(base64Encoded: cipher),
+              let box = try? AES.GCM.SealedBox(combined: data) else { return false }
         return (try? AES.GCM.open(box, using: key)) != nil
     }
 }

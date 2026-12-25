@@ -35,7 +35,11 @@ struct ContentView: View {
                 } header: {
                     Text("Same as Cloud sync in the gym app")
                 } footer: {
-                    Text("The passphrase stays on this iPhone. Your health numbers are encrypted before they are sent.")
+                    if !passphrase.isEmpty && passphrase.count < 16 {
+                        Text("Tip: use 16+ characters for a stronger passphrase. Your health numbers are encrypted before they leave this iPhone.")
+                    } else {
+                        Text("The passphrase stays on this iPhone. Your health numbers are encrypted before they are sent.")
+                    }
                 }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

@@ -4,35 +4,24 @@
 // Safari, whose storage is separate from the Home Screen app. So the iPhone
 // saves each day's totals to the user's own sync worker and the app collects
 // them when it opens. Two senders are supported:
-//   - the Recomp Health iPhone app (ios/), which encrypts with the backup's key
+//   - the Recomp Health iPhone app (ios/), which encrypts with v2 HKDF keys + AAD
 //   - an Apple Shortcut, which cannot encrypt, so its totals are readable in
-//     the user's own Cloudflare account
+//     the user's own Cloudflare account (disabled unless explicitly opted in)
 //
-// It uses the worker's existing PUT /sync/:id with one id per day, so the
-// worker needs no change. The id comes from the passphrase, is not guessable,
-// and differs from the backup's id.
+// It uses the worker's PUT/GET/DELETE /sync/:id with one id per day.
+// The v2 id is derived via PBKDF2 (600k) + HKDF-SHA256 and differs from the
+// backup's id; legacy v1 records remain readable during migration.
 // ============================================================
 import { parseHealthParams } from './helpers.js';
-import { decryptJSON, deriveSync, sha256Hex } from './sync.js';
+import {
+  decryptJSON, deleteRemote, deriveSync, isValidSyncUrl, normalizeSyncUrl,
+} from './sync.js';
 
 // These only grow during a day, so a lower reading is a partial one.
 const DAY_TOTALS = ['steps', 'activeCal', 'basalCal'];
 
-// Strict https:// worker origin check: blocks cleartext http://, embedded
-// credentials, query strings and fragments before any sync id is derived/sent.
-export function normalizeHealthUrl(url) {
-  let parsed;
-  try { parsed = new URL(String(url || '').trim()); } catch { throw new Error('Sync URL must start with https://'); }
-  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error('Sync URL must be a plain https:// address');
-  }
-  const path = parsed.pathname.replace(/\/+$/, '');
-  return `${parsed.origin}${path}`;
-}
-
-export function isValidHealthUrl(url) {
-  try { normalizeHealthUrl(url); return true; } catch { return false; }
-}
+export const normalizeHealthUrl = normalizeSyncUrl;
+export const isValidHealthUrl = isValidSyncUrl;
 
 // Wait for initial cloud hydration when Auto-sync is on, so an unhydrated
 // device cannot overwrite a newer manual watch correction from another device.
@@ -41,11 +30,11 @@ export const canCollectHealth = (settings, syncPhase) => !!(
   && (!settings.syncAuto || ['hydrated', 'synced'].includes(syncPhase))
 );
 
-// Everything of the address except the date the Shortcut adds at the end.
+// Everything of the address except the date the Shortcut adds at the end (v2 ID).
 export async function healthPrefix(url, passphrase) {
   const base = normalizeHealthUrl(url);
-  const id = (await sha256Hex(`${passphrase}|acp-health-id|v1`)).slice(0, 40);
-  return `${base}/sync/${id}-`;
+  const { healthId } = await deriveSync(passphrase);
+  return `${base}/sync/${healthId}-`;
 }
 
 // Shortcuts may add thousands commas or a unit: "9,412 count" -> 9412.
@@ -69,6 +58,19 @@ function parseDay(raw) {
   return { date: parsed.date, patch };
 }
 
+async function decodeDayRecord(date, cipher, key, aad, allowPlaintext) {
+  if (typeof cipher !== 'string') throw new Error('Missing Apple Health payload');
+  // raw is always the readable text: ciphertext differs on every upload, so
+  // comparing it would make old totals look new. Plaintext Shortcut payloads
+  // are rejected unless explicitly opted in so they cannot silently downgrade
+  // encrypted Recomp Health uploads.
+  const raw = (allowPlaintext && cipher.startsWith('date=')) ? cipher : await decryptJSON(key, cipher, aad);
+  if (typeof raw !== 'string') throw new Error('Invalid Apple Health payload');
+  const day = parseDay(raw);
+  if (!day || day.date !== date) throw new Error('Invalid Apple Health day');
+  return { ...day, raw };
+}
+
 // Returns [{ date, raw, patch }] for the days that have usable numbers.
 // Throws only when no day at all could be read (offline, wrong address).
 export async function fetchHealthDays(url, passphrase, dates, options) {
@@ -79,31 +81,43 @@ export async function fetchHealthReport(url, passphrase, dates, optionsOrSignal 
   const isSignal = optionsOrSignal && typeof optionsOrSignal.aborted === 'boolean';
   const signal = isSignal ? optionsOrSignal : (optionsOrSignal?.signal ?? AbortSignal.timeout(15000));
   const allowPlaintext = !isSignal && !!optionsOrSignal?.allowPlaintext;
-  const prefix = await healthPrefix(url, passphrase);
-  const { key } = await deriveSync(passphrase);
+  const base = normalizeHealthUrl(url);
+  const { healthId, healthKey, healthAad, legacy } = await deriveSync(passphrase);
   let responses = 0;
   const results = await Promise.allSettled(dates.map(async (date) => {
-    const res = await fetch(`${prefix}${date}`, { cache: 'no-store', redirect: 'error', signal });
+    const res = await fetch(`${base}/sync/${healthId}-${date}`, { cache: 'no-store', redirect: 'error', signal });
     if (!res.ok) throw new Error(`server ${res.status}`);
     const { cipher, found } = await res.json();
     responses++;
-    if (found === false) return null;
-    if (typeof cipher !== 'string') throw new Error('Missing Apple Health payload');
-    // raw is always the readable text: ciphertext differs on every upload, so
-    // comparing it would make old totals look new. Plaintext Shortcut payloads
-    // are rejected unless explicitly opted in so they cannot silently downgrade
-    // encrypted Recomp Health uploads.
-    const raw = (allowPlaintext && cipher.startsWith('date=')) ? cipher : await decryptJSON(key, cipher);
-    if (typeof raw !== 'string') throw new Error('Invalid Apple Health payload');
-    const day = parseDay(raw);
-    if (!day || day.date !== date) throw new Error('Invalid Apple Health day');
-    return { ...day, raw };
+    if (found !== false) {
+      return decodeDayRecord(date, cipher, healthKey, healthAad(date), allowPlaintext);
+    }
+    // Transparent v1 read fallback for days uploaded before Recomp Health upgraded to v2.
+    const v1 = await legacy();
+    const v1Res = await fetch(`${base}/sync/${v1.healthId}-${date}`, { cache: 'no-store', redirect: 'error', signal });
+    if (!v1Res.ok) throw new Error(`server ${v1Res.status}`);
+    const v1Data = await v1Res.json();
+    if (v1Data.found === false) return null;
+    return decodeDayRecord(date, v1Data.cipher, v1.key, null, allowPlaintext);
   }));
   if (dates.length && !responses) throw results[0].reason;
   return {
     days: results.map((r) => r.value).filter(Boolean),
     failed: results.filter((r) => r.status === 'rejected').length,
   };
+}
+
+// Deletes both v2 and legacy v1 daily Apple Health records from the sync worker
+// in small batches to stay friendly to WAF rate limits.
+export async function deleteHealthDays(url, passphrase, dates, signal = AbortSignal.timeout(15000)) {
+  const base = normalizeHealthUrl(url);
+  const { healthId, legacy } = await deriveSync(passphrase);
+  const v1 = await legacy();
+  const ids = dates.flatMap((date) => [`${healthId}-${date}`, `${v1.healthId}-${date}`]);
+  for (let i = 0; i < ids.length; i += 4) {
+    await Promise.all(ids.slice(i, i + 4).map((id) => deleteRemote(base, id, signal)));
+  }
+  return dates.length;
 }
 
 // Merges uploads into the watch logs. Only values that changed since the last

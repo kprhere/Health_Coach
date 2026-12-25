@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import worker from '../cloudflare/src/worker.js';
-import { applyHealthDays, canCollectHealth, fetchHealthDays, fetchHealthReport, healthPrefix, isValidHealthUrl } from '../src/healthPull.js';
-import { deriveSync, encryptJSON } from '../src/sync.js';
+import {
+  applyHealthDays, canCollectHealth, deleteHealthDays, fetchHealthDays, fetchHealthReport,
+  healthPrefix, isValidHealthUrl,
+} from '../src/healthPull.js';
+import { deriveLegacySync, deriveSync, encryptJSON } from '../src/sync.js';
 import { defaultState, mergeSyncedState, todayKey } from '../src/helpers.js';
 import { stampChanges } from '../src/syncMerge.js';
 
@@ -12,14 +15,35 @@ const DAY = '2026-12-23';
 
 async function withWorker(run) {
   const values = new Map();
-  const env = { ACP_SYNC: { get: async (k) => values.get(k) ?? null, put: async (k, v) => { values.set(k, v); } } };
+  const putOptions = new Map();
+  const env = {
+    ACP_SYNC: {
+      get: async (k) => values.get(k) ?? null,
+      put: async (k, v, opts) => { values.set(k, v); putOptions.set(k, opts); },
+      delete: async (k) => { values.delete(k); },
+    },
+  };
   const original = globalThis.fetch;
   globalThis.fetch = (input, init) => worker.fetch(new Request(input, init), env);
-  // Exactly what the iPhone's "Get Contents of URL" action sends.
+  // Exactly what the iPhone's "Get Contents of URL" action sends (v2 health prefix).
   const phone = async (day, text) => fetch(`${await healthPrefix(URL_, 'pass phrase')}${day}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cipher: text }),
   });
-  try { await run({ phone, values }); } finally { globalThis.fetch = original; }
+  const phoneV2 = async (day, text, pass = 'pass phrase') => {
+    const { healthId, healthKey, healthAad } = await deriveSync(pass);
+    const cipher = await encryptJSON(healthKey, text, healthAad(day));
+    return fetch(`https://worker.test/sync/${healthId}-${day}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cipher }),
+    });
+  };
+  const phoneV1 = async (day, text, pass = 'pass phrase') => {
+    const { healthId, key } = await deriveLegacySync(pass);
+    const cipher = await encryptJSON(key, text);
+    return fetch(`https://worker.test/sync/${healthId}-${day}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cipher }),
+    });
+  };
+  try { await run({ phone, phoneV2, phoneV1, values, putOptions }); } finally { globalThis.fetch = original; }
 }
 const pull = (dates, options) => fetchHealthDays(URL_, 'pass phrase', dates, options);
 const pullShortcut = (dates) => pull(dates, { allowPlaintext: true });
@@ -50,10 +74,9 @@ test('health collection waits for initial cloud hydration when auto-sync is enab
   assert.equal(canCollectHealth({ ...base, syncAuto: false, syncUrl: 'http://worker.test' }, 'disabled'), false);
 });
 
-test('a second device waits for cloud hydration so manual corrections are never overwritten on launch', () => withWorker(async ({ phone }) => {
-  const { key } = await deriveSync('pass phrase');
+test('a second device waits for cloud hydration so manual corrections are never overwritten on launch', () => withWorker(async ({ phoneV2 }) => {
   const now = Date.now();
-  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=5000&sleep=7.3`));
+  await phoneV2(DAY, `date=${DAY}&steps=5000&sleep=7.3`);
 
   // Device A imports 7.3h sleep, then user manually corrects it to 6h and pushes to cloud.
   const deviceAImported = stampChanges(defaultState(), applyHealthDays(defaultState(), await pull([DAY]), now - 3000), now - 3000);
@@ -155,10 +178,10 @@ test('the iPhone can save a day through the worker as deployed and the app reads
   assert.deepEqual(next.lastHealthSync, { at: 1000, date: DAY, count: 3, fields: ['steps', 'activeCal', 'basalCal'] });
 }));
 
-test('the health address cannot collide with, or reveal, the encrypted backup', async () => {
+test('the v2 health address uses HKDF separation and cannot collide with the encrypted backup', async () => {
   const { syncId } = await deriveSync('pass phrase');
   const prefix = await healthPrefix(URL_, 'pass phrase');
-  assert.match(prefix, /^https:\/\/worker\.test\/sync\/[0-9a-f]{40}-$/);
+  assert.match(prefix, /^https:\/\/worker\.test\/sync\/v2-[0-9a-f]{40}-$/);
   assert.ok(!prefix.includes(syncId));
 });
 
@@ -203,32 +226,70 @@ test('one failed day does not lose the others; a total failure is reported', asy
   } finally { globalThis.fetch = original; }
 });
 
-test('an encrypted upload is read, and the server never holds the numbers', () => withWorker(async ({ phone, values }) => {
-  const { key } = await deriveSync('pass phrase');
-  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=9412&sleep=7.3`));
+test('an encrypted v2 upload is read, and the server never holds the numbers', () => withWorker(async ({ phoneV2, values }) => {
+  await phoneV2(DAY, `date=${DAY}&steps=9412&sleep=7.3`);
   assert.ok(![...values.values()].join('').includes('9412'));
   const [day] = await pull([DAY]);
   assert.deepEqual(day.patch, { steps: '9412', sleepH: '7.3' });
 }));
 
-test('re-encrypting the same totals does not undo a manual correction', () => withWorker(async ({ phone }) => {
-  const { key } = await deriveSync('pass phrase');
+test('v2 AAD binds health ciphertext to both key purpose and date, and v1 fallback works seamlessly', () => withWorker(async ({ phone, phoneV1, phoneV2 }) => {
+  const { key: backupKey, healthKey, healthAad } = await deriveSync('pass phrase');
+  // Encrypting with backupKey (wrong HKDF subkey) fails to decrypt as a health day.
+  const wrongPurposeCipher = await encryptJSON(backupKey, `date=${DAY}&steps=1234`, healthAad(DAY));
+  await phone(DAY, wrongPurposeCipher);
+  assert.equal((await fetchHealthReport(URL_, 'pass phrase', [DAY])).failed, 1);
+
+  // Swapping a ciphertext encrypted for DAY into another date fails AES-GCM AAD.
+  const otherDayCipher = await encryptJSON(healthKey, 'date=2026-12-22&steps=7777', healthAad('2026-12-22'));
+  await phone(DAY, otherDayCipher);
+  assert.equal((await fetchHealthReport(URL_, 'pass phrase', [DAY])).failed, 1);
+
+  // Transparent v1 fallback reads legacy records when v2 slot is empty, then prefers v2 once uploaded.
+  await phoneV1('2026-12-21', 'date=2026-12-21&steps=6100&sleep=7.1');
+  const [legacyDay] = await pull(['2026-12-21']);
+  assert.deepEqual(legacyDay.patch, { steps: '6100', sleepH: '7.1' });
+
+  // Unencrypted plaintext planted in the v1 slot is also rejected unless allowPlaintext is true.
+  const v1 = await deriveLegacySync('pass phrase');
+  await fetch(`https://worker.test/sync/${v1.healthId}-2026-12-20`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cipher: 'date=2026-12-20&steps=88888' }),
+  });
+  assert.equal((await fetchHealthReport(URL_, 'pass phrase', ['2026-12-20'])).failed, 1);
+
+  await phoneV2('2026-12-21', 'date=2026-12-21&steps=8200&sleep=7.4');
+  const [upgradedDay] = await pull(['2026-12-21']);
+  assert.deepEqual(upgradedDay.patch, { steps: '8200', sleepH: '7.4' });
+}));
+
+test('deleteHealthDays purges both v2 and legacy v1 cloud records', () => withWorker(async ({ phoneV1, phoneV2, values }) => {
+  await phoneV1(DAY, `date=${DAY}&steps=5000`);
+  await phoneV2(DAY, `date=${DAY}&steps=6000`);
+  assert.equal(values.size, 2);
+
+  await deleteHealthDays(URL_, 'pass phrase', [DAY]);
+  assert.equal(values.size, 0);
+  assert.deepEqual(await pull([DAY]), []);
+}));
+
+test('re-encrypting the same totals does not undo a manual correction', () => withWorker(async ({ phoneV2 }) => {
   const text = `date=${DAY}&steps=9412&sleep=7.3`;
-  await phone(DAY, await encryptJSON(key, text));
+  await phoneV2(DAY, text);
   const once = applyHealthDays(defaultState(), await pull([DAY]));
   once.watchLogs[DAY].sleepH = '6';
-  await phone(DAY, await encryptJSON(key, text));
+  await phoneV2(DAY, text);
   assert.equal(applyHealthDays(once, await pull([DAY])), once);
   // More steps later in the day must not bring the old sleep value back.
-  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=9900&sleep=7.3`));
+  await phoneV2(DAY, `date=${DAY}&steps=9900&sleep=7.3`);
   const later = applyHealthDays(once, await pull([DAY]));
   assert.equal(later.watchLogs[DAY].steps, '9900');
   assert.equal(later.watchLogs[DAY].sleepH, '6');
 }));
 
 test('a day encrypted with another passphrase is ignored', () => withWorker(async ({ phone }) => {
-  const { key } = await deriveSync('someone else');
-  await phone(DAY, await encryptJSON(key, `date=${DAY}&steps=1`));
+  const other = await deriveSync('someone else');
+  await phone(DAY, await encryptJSON(other.healthKey, `date=${DAY}&steps=1`, other.healthAad(DAY)));
   assert.deepEqual(await pull([DAY, '2026-12-22']), []);
   const report = await fetchHealthReport(URL_, 'pass phrase', [DAY, '2026-12-22']);
   assert.equal(report.failed, 1);

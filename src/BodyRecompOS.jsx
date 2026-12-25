@@ -43,8 +43,8 @@ import {
 import { ExerciseGuide } from './ExerciseGuide.jsx';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
-import { applyHealthDays, canCollectHealth, fetchHealthReport, healthPrefix, isValidHealthUrl } from './healthPull.js';
-import { canAutoPush, deriveSync, pullRemote, pushRemote } from './sync.js';
+import { applyHealthDays, canCollectHealth, deleteHealthDays, fetchHealthReport, healthPrefix, isValidHealthUrl } from './healthPull.js';
+import { canAutoPush, deriveSync, isValidSyncUrl, pullRemote, pushRemote } from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
 import { ProgressPhotos } from './ProgressPhotos.jsx';
@@ -1778,6 +1778,9 @@ export function HealthAutoCard({ ctx }) {
   const s = ctx.state;
   const [prefix, setPrefix] = useState('');
   const [copied, setCopied] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteMsg, setDeleteMsg] = useState('');
   const pass = ctx.getSyncSecret();
   const url = s.settings.syncUrl;
   const validUrl = isValidHealthUrl(url);
@@ -1794,8 +1797,33 @@ export function HealthAutoCard({ ctx }) {
     }
     return () => { active = false; };
   }, [pass, url, ready, shortcutOn]);
+  useEffect(() => {
+    setDeleteConfirm(false);
+    setDeleteMsg('');
+  }, [pass, url]);
+  useEffect(() => {
+    if (!deleteConfirm) return undefined;
+    const t = setTimeout(() => setDeleteConfirm(false), 10000);
+    return () => clearTimeout(t);
+  }, [deleteConfirm]);
   const copy = async (what, text) => {
     try { await navigator.clipboard.writeText(text); setCopied(what); } catch { setCopied(''); }
+  };
+  const wipeCloudHealth = async () => {
+    if (!deleteConfirm) { setDeleteConfirm(true); setDeleteMsg(''); return; }
+    setDeleteConfirm(false);
+    setDeleteBusy(true);
+    setDeleteMsg('Deleting the last 14 days of cloud Apple Health records…');
+    try {
+      const today = todayKey();
+      const dates = Array.from({ length: 14 }, (_, i) => addDays(today, -i));
+      await deleteHealthDays(url, pass, dates);
+      setDeleteMsg('Deleted the last 14 days of Apple Health records from your sync worker. Local logs stay on this device.');
+    } catch (error) {
+      setDeleteMsg(error?.message || 'Could not delete cloud Apple Health records.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
   return (
     <Card>
@@ -1814,14 +1842,18 @@ export function HealthAutoCard({ ctx }) {
           <div className="btn-row">
             <button className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => ctx.setSetting('healthAuto', !on)}><Watch size={14} /> {on ? 'Automatic is on' : 'Turn on automatic'}</button>
             {on && <button className="btn sm" disabled={ctx.healthCheck.busy || !ctx.healthReady} onClick={ctx.checkHealth}>Check now</button>}
+            <button type="button" className="btn sm ghost" disabled={deleteBusy} onClick={wipeCloudHealth}>
+              {deleteBusy ? 'Deleting…' : deleteConfirm ? 'Tap again to delete cloud records' : 'Delete cloud records'}
+            </button>
           </div>
+          {deleteMsg ? <div className="hint" role="status">{deleteMsg}</div> : null}
           {on ? (
             <>
               <div className="hint" role="status">{ctx.healthCheck.message}</div>
               <details className="health-guide">
                 <summary>Set up Apple Shortcuts instead</summary>
                 <p className="hint health-note">
-                  Shortcuts sends unencrypted totals. Anyone with the Shortcut address can read or change those totals and test weak passphrases against it, so use a long passphrase, clear your clipboard after pasting into Shortcuts, and note that records stay in your Cloudflare KV until you delete them.
+                  Shortcuts sends unencrypted totals. Anyone with the Shortcut address can read or change those totals, so use a long passphrase (16+ characters), clear your clipboard after pasting into Shortcuts, and redeploy the hardened worker so daily records auto-expire after 14 days (or use Delete cloud records above).
                 </p>
                 <div className="btn-row" style={{ marginBottom: 8 }}>
                   <button type="button" className={`btn sm ${shortcutOn ? 'primary' : ''}`} aria-pressed={shortcutOn} onClick={() => ctx.setSetting('healthShortcut', !shortcutOn)}>
@@ -1894,12 +1926,20 @@ function HealthSyncCard() {
 
 function SyncCard({ ctx }) {
   const s = ctx.state;
+  const [urlDraft, setUrlDraft] = useState(s.settings.syncUrl);
   const [pass, setPass] = useState(ctx.getSyncSecret());
   const [show, setShow] = useState(false);
   const [saved, setSaved] = useState(false);
+  useEffect(() => { setUrlDraft(s.settings.syncUrl); }, [s.settings.syncUrl]);
   // The IndexedDB copy can be restored a moment after this screen mounts.
   useEffect(() => { if (!pass) setPass(ctx.getSyncSecret()); }, [ctx.syncCredentialVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const commitUrl = (value = urlDraft) => {
+    const trimmed = String(value || '').trim();
+    setUrlDraft(trimmed);
+    if (trimmed !== s.settings.syncUrl) ctx.setSetting('syncUrl', trimmed);
+  };
   const savePass = (v) => { setPass(v); ctx.setSyncSecret(v); };
+  const urlInvalid = Boolean(urlDraft.trim()) && !isValidSyncUrl(urlDraft.trim());
   const st = ctx.syncStatus;
   return (
     <>
@@ -1911,15 +1951,35 @@ function SyncCard({ ctx }) {
       </p>
       <div className="field">
         <label>Sync URL (your Cloudflare Worker)</label>
-        <input className="input mono" style={{ fontSize: 12 }} placeholder="https://acp-sync.you.workers.dev" value={s.settings.syncUrl} onChange={(e) => ctx.setSetting('syncUrl', e.target.value.trim())} />
+        <input
+          className="input mono"
+          style={{ fontSize: 12 }}
+          placeholder="https://acp-sync.you.workers.dev"
+          value={urlDraft}
+          onChange={(e) => setUrlDraft(e.target.value)}
+          onBlur={() => commitUrl()}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitUrl(); } }}
+        />
+        {urlInvalid ? <div className="hint" style={{ color: 'var(--amber)' }}>Sync URL must be a plain https:// address (no query string or credentials).</div> : null}
       </div>
       {/* A real sign-in style form so iPhone offers to save the passphrase in
           iCloud Keychain and fills it back in if iOS ever clears this app. */}
-      <form className="field" autoComplete="on" onSubmit={(e) => { e.preventDefault(); savePass(pass); setSaved(true); }}>
+      <form className="field" autoComplete="on" onSubmit={(e) => { e.preventDefault(); commitUrl(); savePass(pass); setSaved(true); }}>
         <label htmlFor="sync-account">Keychain account</label>
         <input id="sync-account" name="username" className="input mono" style={{ fontSize: 16 }} autoComplete="username" readOnly value="Recomp OS sync" />
         <label htmlFor="sync-passphrase" style={{ marginTop: 8 }}>Passphrase (stays on this device)</label>
-        <input id="sync-passphrase" name="password" className="input mono" type={show ? 'text' : 'password'} autoComplete="current-password" placeholder="a long secret only you know" value={pass} onChange={(e) => { savePass(e.target.value); setSaved(false); }} />
+        <input
+          id="sync-passphrase"
+          name="password"
+          className="input mono"
+          type={show ? 'text' : 'password'}
+          autoComplete="current-password"
+          placeholder="a long secret only you know"
+          value={pass}
+          onChange={(e) => { setPass(e.target.value); setSaved(false); }}
+          onBlur={() => { if (pass !== ctx.getSyncSecret()) ctx.setSyncSecret(pass); }}
+        />
+        {pass && pass.length < 16 ? <div className="hint" style={{ color: 'var(--amber)' }}>Tip: use 16+ characters for stronger passphrase protection.</div> : null}
         <div className="btn-row" style={{ marginTop: 6 }}>
           <button type="submit" className="btn xs">{saved ? 'Saved ✓' : 'Save passphrase'}</button>
           <button type="button" className="btn xs ghost" onClick={() => setShow((v) => !v)}>{show ? 'Hide' : 'Show'} passphrase</button>
@@ -2539,7 +2599,10 @@ export default function BodyRecompOS() {
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { mirrorSyncUrl(state.settings.syncUrl); }, [state.settings.syncUrl]);
+  useEffect(() => {
+    if (isValidSyncUrl(state.settings.syncUrl)) mirrorSyncUrl(state.settings.syncUrl);
+    lastPushedState.current = '';
+  }, [state.settings.syncUrl, syncCredentialVersion]);
 
   const rememberCloudWrite = (at) => {
     localStorage.setItem(SYNC_UPDATED_KEY, String(at));
@@ -2552,13 +2615,14 @@ export default function BodyRecompOS() {
   const pushMergedSnapshot = async (candidate) => {
     const pass = getSyncSecret();
     const url = candidate.settings.syncUrl;
-    const { syncId, key } = await deriveSync(pass);
+    const { syncId, key, legacy } = await deriveSync(pass);
     let next = candidate;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const remote = await pullRemote(url, syncId, key);
+      const remote = await pullRemote(url, syncId, key, legacy);
       next = remote ? mergeSyncedState(next, remote.state) : next;
+      const expectedUpdatedAt = remote && remote.version === 2 ? remote.updatedAt : 0;
       try {
-        const at = await pushRemote(url, syncId, key, next, remote ? remote.updatedAt : 0);
+        const at = await pushRemote(url, syncId, key, next, expectedUpdatedAt);
         rememberCloudWrite(at);
         const fingerprint = JSON.stringify(next);
         lastPushedState.current = fingerprint;
@@ -2577,10 +2641,11 @@ export default function BodyRecompOS() {
     if (!pass || !url) { setSyncStatus({ type: 'err', msg: 'Add your sync URL and passphrase first.' }); return; }
     setSyncBusy(true); setSyncPhase('restoring'); setSyncStatus({ type: 'info', msg: 'Pulling from cloud…' });
     try {
-      const { syncId, key } = await deriveSync(pass);
-      const remote = await pullRemote(url, syncId, key);
+      const { syncId, key, legacy } = await deriveSync(pass);
+      const remote = await pullRemote(url, syncId, key, legacy);
       if (!remote) { setSyncPhase('hydrated'); setSyncStatus({ type: 'info', msg: 'No cloud data yet. Your local copy is ready to back up.' }); return; }
       setState((local) => mergeSyncedState(local, remote.state));
+      if (remote.version === 1) lastPushedState.current = '';
       rememberCloudWrite(remote.updatedAt);
       setSyncPhase('hydrated');
       setSyncStatus({ type: 'ok', msg: 'Merged cloud data. Logs already on this device were retained.' });
@@ -2611,21 +2676,22 @@ export default function BodyRecompOS() {
     if (!state.settings.syncAuto) { setSyncPhase('disabled'); return undefined; }
     const pass = getSyncSecret();
     const url = state.settings.syncUrl;
-    if (!pass || !url) { setSyncPhase('disabled'); return undefined; }
+    if (!pass || !isValidSyncUrl(url)) { setSyncPhase('disabled'); return undefined; }
     let active = true;
     let retryTimer;
     const hydrate = async () => {
       setSyncPhase('connecting');
       setSyncStatus({ type: 'info', msg: 'Connecting to encrypted cloud backup…' });
       try {
-        const { syncId, key } = await deriveSync(pass);
+        const { syncId, key, legacy } = await deriveSync(pass);
         if (!active) return;
         setSyncPhase('restoring');
         setSyncStatus({ type: 'info', msg: 'Restoring and merging cloud history…' });
-        const remote = await pullRemote(url, syncId, key);
+        const remote = await pullRemote(url, syncId, key, legacy);
         if (!active) return;
         if (remote) {
           setState((local) => mergeSyncedState(local, remote.state));
+          if (remote.version === 1) lastPushedState.current = '';
           rememberCloudWrite(remote.updatedAt);
         }
         setSyncPhase('hydrated');

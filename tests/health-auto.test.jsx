@@ -46,7 +46,7 @@ describe('HealthAutoCard', () => {
     rerender(<HealthAutoCard ctx={optedInCtx} />);
     await waitFor(() => {
       const input = screen.getByLabelText('Health address');
-      expect(input.value).toMatch(/^https:\/\/worker\.test\/sync\/[0-9a-f]{40}-$/);
+      expect(input.value).toMatch(/^https:\/\/worker\.test\/sync\/v2-[0-9a-f]{40}-$/);
     });
   });
 
@@ -58,5 +58,41 @@ describe('HealthAutoCard', () => {
     render(<HealthAutoCard ctx={ctx} />);
     expect(screen.getByRole('button', { name: 'Check now' }).disabled).toBe(true);
     expect(screen.getByRole('status').textContent).toMatch(/Waiting for Cloud sync/);
+  });
+
+  test('requires a second tap to delete cloud Apple Health records', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, deleted: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = makeCtx({ settings: { healthAuto: true } });
+    render(<HealthAutoCard ctx={ctx} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /delete cloud records/i }));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /tap again to delete cloud records/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/deleted the last 14 days/i)).toBeTruthy();
+    });
+    expect(fetchMock).toHaveBeenCalled();
+    expect(fetchMock.mock.calls.every(([, init]) => init.method === 'DELETE')).toBe(true);
+  });
+
+  test('resets delete confirmation when credentials change and surfaces 405 worker redeploy message', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'method not allowed' }), { status: 405 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { rerender } = render(<HealthAutoCard ctx={makeCtx({ settings: { healthAuto: true } })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /delete cloud records/i }));
+    expect(screen.getByRole('button', { name: /tap again to delete cloud records/i })).toBeTruthy();
+
+    // Switching syncUrl resets confirmation so a single click cannot accidentally wipe the new worker.
+    rerender(<HealthAutoCard ctx={makeCtx({ settings: { healthAuto: true, syncUrl: 'https://other.worker.test' } })} />);
+    expect(screen.getByRole('button', { name: /^delete cloud records$/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^delete cloud records$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /tap again to delete cloud records/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/redeploy your cloudflare worker/i)).toBeTruthy();
+    });
   });
 });

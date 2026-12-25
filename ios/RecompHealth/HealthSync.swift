@@ -76,6 +76,7 @@ final class HealthSync: ObservableObject {
     }()
     private var running: Task<Void, Error>?
     private var observing = false
+    private var cachedV2: (passphrase: String, secrets: SyncSecrets)?
 
     // Name in the web app, HealthKit type, unit, and whether it adds up in a day.
     private static let quantities: [(name: String, type: HKQuantityType, unit: HKUnit, isTotal: Bool)] = [
@@ -90,18 +91,41 @@ final class HealthSync: ObservableObject {
 
     // MARK: Setup
 
-    // Checks the passphrase against the real backup before saving anything: a
-    // typo would otherwise upload to an address the gym app never reads.
+    private nonisolated static func deriveV2(_ passphrase: String) async throws -> SyncSecrets {
+        try await Task.detached(priority: .userInitiated) { try SyncSecrets(passphrase: passphrase) }.value
+    }
+
+    private nonisolated static func deriveV1(_ passphrase: String) async throws -> LegacySyncSecrets {
+        try await Task.detached(priority: .userInitiated) { try LegacySyncSecrets(passphrase: passphrase) }.value
+    }
+
+    private func secretsV2(for passphrase: String) async throws -> SyncSecrets {
+        if let cached = cachedV2, cached.passphrase == passphrase { return cached.secrets }
+        let derived = try await Self.deriveV2(passphrase)
+        cachedV2 = (passphrase, derived)
+        return derived
+    }
+
+    // Checks the passphrase against the real backup (v2 first, legacy v1 fallback)
+    // before saving anything: a typo would otherwise upload to an address the gym app never reads.
     func connect(server: String, passphrase: String) async {
         await report {
             let cleanServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanServer.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
-            let secrets = try SyncSecrets(passphrase: passphrase)
+            let secrets = try await self.secretsV2(for: passphrase)
             guard let url = secrets.backupURL(server: cleanServer) else { throw SyncError.badServer }
             let (data, response) = try await self.session.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             try Self.check(response)
-            guard let cipher = try JSONDecoder().decode(Backup.self, from: data).cipher else { throw SyncError.noBackup }
-            guard secrets.canDecrypt(cipher) else { throw SyncError.wrongPassphrase }
+            if let cipher = try JSONDecoder().decode(Backup.self, from: data).cipher {
+                guard secrets.canDecrypt(cipher) else { throw SyncError.wrongPassphrase }
+            } else {
+                let legacy = try await Self.deriveV1(passphrase)
+                guard let legacyURL = legacy.backupURL(server: cleanServer) else { throw SyncError.badServer }
+                let (legacyData, legacyResponse) = try await self.session.data(for: URLRequest(url: legacyURL, cachePolicy: .reloadIgnoringLocalCacheData))
+                try Self.check(legacyResponse)
+                guard let legacyCipher = try JSONDecoder().decode(Backup.self, from: legacyData).cipher else { throw SyncError.noBackup }
+                guard legacy.canDecrypt(legacyCipher) else { throw SyncError.wrongPassphrase }
+            }
 
             try await self.store.requestAuthorization(toShare: [], read: Set(Self.allTypes))
             // Finish any old upload before replacing its credentials and receipts.
@@ -110,6 +134,7 @@ final class HealthSync: ObservableObject {
             try Passphrase.save(passphrase)
             UserDefaults.standard.set(cleanServer, forKey: "server")
             UserDefaults.standard.removeObject(forKey: "sent")
+            UserDefaults.standard.removeObject(forKey: "sentV2")
             self.lastSync = nil
             UserDefaults.standard.removeObject(forKey: "lastSync")
             self.startObserving()
@@ -175,11 +200,11 @@ final class HealthSync: ObservableObject {
         let server = self.server
         let passphrase = Passphrase.load()
         guard !server.isEmpty, !passphrase.isEmpty else { throw SyncError.notSetUp }
-        let secrets = try SyncSecrets(passphrase: passphrase)
+        let secrets = try await self.secretsV2(for: passphrase)
         let days = try await readDays()
         guard !days.isEmpty else { throw SyncError.noHealthData }
 
-        var sent = UserDefaults.standard.dictionary(forKey: "sent") as? [String: String] ?? [:]
+        var sent = UserDefaults.standard.dictionary(forKey: "sentV2") as? [String: String] ?? [:]
         for (day, values) in days {
             let text = HealthPayload.text(day: day, values: values)
             let receipt = secrets.fingerprint(text)
@@ -188,12 +213,13 @@ final class HealthSync: ObservableObject {
             var request = URLRequest(url: url)
             request.httpMethod = "PUT"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(Backup(cipher: secrets.encrypt(text)))
+            request.httpBody = try JSONEncoder().encode(Backup(cipher: secrets.encrypt(text, day: day)))
             let (_, response) = try await self.session.data(for: request)
             try Self.check(response)
             sent[day] = receipt
-            UserDefaults.standard.set(sent.filter { days[$0.key] != nil }, forKey: "sent")
+            UserDefaults.standard.set(sent.filter { days[$0.key] != nil }, forKey: "sentV2")
         }
+        UserDefaults.standard.removeObject(forKey: "sent")
         lastSync = Date()
         UserDefaults.standard.set(lastSync, forKey: "lastSync")
     }
