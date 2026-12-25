@@ -1,6 +1,6 @@
 {
   "redirects": [
-    { "source": "/(?!assets/).+/.+", "destination": "/", "permanent": false }
+    { "source": "/((?!assets/)[^/]+/.+)", "destination": "/", "permanent": false }
   ],
   "rewrites": [
     { "source": "/((?!assets/|chunk-reload\\.js$|sw\\.js$|manifest\\.json$|icon\\.svg$).*)", "destination": "/index.html" }
