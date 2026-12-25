@@ -1,0 +1,35 @@
+name: Recomp Health
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - 'tests/ios/**'
+      - 'tests/ios-health.test.mjs'
+      - 'tests/health-pull.test.mjs'
+      - 'src/healthPull.js'
+      - 'src/sync.js'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check iPhone and web sync compatibility
+        run: node --test tests/ios-health.test.mjs tests/health-pull.test.mjs
+      - name: Build for iPhone
+        run: |
+          xcodebuild -project ios/RecompHealth.xcodeproj -scheme RecompHealth \
+            -destination 'generic/platform=iOS' -configuration Release \
+            CODE_SIGNING_ALLOWED=NO build
