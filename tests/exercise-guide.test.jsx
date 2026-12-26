@@ -76,3 +76,118 @@ test('custom machines fall back to their own cue, or show no button', async () =
   render(<ExerciseGuide name="Bare Machine" state={state} />);
   expect(screen.queryByRole('button')).toBeNull();
 });
+
+function createMockPlayerModule(catalogEntry, { failLoad = false } = {}) {
+  const instances = [];
+  class MockExercisePlayer {
+    constructor(canvas, options) {
+      this.canvas = canvas;
+      this.options = options;
+      this.speed = 1;
+      this.calls = [];
+      instances.push(this);
+    }
+    async load(id, sex, opacity) {
+      this.calls.push(['load', id, sex, opacity]);
+      if (failLoad) throw new TypeError('offline');
+      return true;
+    }
+    play() { this.calls.push(['play']); }
+    pause() { this.calls.push(['pause']); }
+    select(index) { this.calls.push(['select', index]); }
+    compare(mistake, wrong = true) { this.calls.push(['compare', mistake, wrong]); }
+    dispose() { this.calls.push(['dispose']); }
+  }
+  const loadCatalog = vi.fn(async () => {
+    if (failLoad) throw new TypeError('offline');
+    return new Map([[catalogEntry.id, catalogEntry]]);
+  });
+  return {
+    instances,
+    loadCatalog,
+    loadPlayer: async () => ({ ExercisePlayer: MockExercisePlayer, loadCatalog }),
+  };
+}
+
+const BENCH_ENTRY = {
+  id: 'barbell-bench-press',
+  name: 'Barbell Bench Press',
+  muscles: [
+    { name: 'Chest', share: 1 },
+    { name: 'Front Delts', share: 0.4 },
+    { name: 'Triceps', share: 0.4 },
+  ],
+  mistakes: [
+    { id: 'flare', region: 'elbows', label: 'Elbows flare out' },
+  ],
+  frames: 108,
+  fps: 30,
+};
+
+test('3D viewer loads with gender default, toggles body/muscles/mistakes, and disposes on close', async () => {
+  const user = userEvent.setup();
+  const mock = createMockPlayerModule(BENCH_ENTRY);
+  render(<ExerciseGuide name="Barbell Bench Press" state={defaultState()} loadPlayer={mock.loadPlayer} />);
+
+  await user.click(screen.getByRole('button', { name: 'How to do Barbell Bench Press' }));
+  const sheet = screen.getByRole('dialog', { name: 'Barbell Bench Press' });
+
+  await within(sheet).findByRole('button', { name: 'Chest' });
+  const player = mock.instances[0];
+  expect(player.calls).toContainEqual(['load', 'barbell-bench-press', 'male', [1, 0.4, 0.4]]);
+
+  // Step listitem and link invariants stay intact.
+  const guide = howToFor('Barbell Bench Press');
+  expect(within(sheet).getAllByRole('listitem').map((li) => li.textContent)).toEqual(guide.steps);
+  expect(within(sheet).getByRole('link').getAttribute('href')).toBe('https://movekit.com/exercises/barbell-bench-press');
+
+  // Switch body model to Female.
+  await user.click(within(sheet).getByRole('button', { name: 'Female' }));
+  expect(player.calls).toContainEqual(['load', 'barbell-bench-press', 'female', [1, 0.4, 0.4]]);
+
+  // Toggle muscle highlight on then off.
+  const chestBtn = within(sheet).getByRole('button', { name: 'Chest' });
+  await user.click(chestBtn);
+  expect(player.calls).toContainEqual(['select', 1]);
+  await user.click(chestBtn);
+  expect(player.calls).toContainEqual(['select', 0]);
+
+  // Select mistake -> compare wrong form, switch to correct form, then whole body.
+  await user.click(within(sheet).getByRole('button', { name: 'Elbows flare out' }));
+  expect(player.calls).toContainEqual(['compare', BENCH_ENTRY.mistakes[0], true]);
+
+  await user.click(within(sheet).getByRole('button', { name: 'Correct form' }));
+  expect(player.calls).toContainEqual(['compare', BENCH_ENTRY.mistakes[0], false]);
+
+  await user.click(within(sheet).getByRole('button', { name: 'Whole body' }));
+  expect(player.calls).toContainEqual(['compare', null, false]);
+
+  // Close disposes the WebGL player.
+  await user.click(within(sheet).getByRole('button', { name: /^Close/ }));
+  expect(player.calls).toContainEqual(['dispose']);
+});
+
+test('3D viewer defaults to female model when user profile gender is Female', async () => {
+  const user = userEvent.setup();
+  const mock = createMockPlayerModule(BENCH_ENTRY);
+  const state = { ...defaultState(), profile: { ...defaultState().profile, gender: 'Female' } };
+  render(<ExerciseGuide name="Barbell Bench Press" state={state} loadPlayer={mock.loadPlayer} />);
+
+  await user.click(screen.getByRole('button', { name: 'How to do Barbell Bench Press' }));
+  const sheet = screen.getByRole('dialog', { name: 'Barbell Bench Press' });
+  await within(sheet).findByRole('button', { name: 'Chest' });
+  expect(mock.instances[0].calls).toContainEqual(['load', 'barbell-bench-press', 'female', [1, 0.4, 0.4]]);
+});
+
+test('3D viewer shows offline fallback with Try again while keeping written steps visible', async () => {
+  const user = userEvent.setup();
+  const mock = createMockPlayerModule(BENCH_ENTRY, { failLoad: true });
+  render(<ExerciseGuide name="Barbell Bench Press" state={defaultState()} loadPlayer={mock.loadPlayer} />);
+
+  await user.click(screen.getByRole('button', { name: 'How to do Barbell Bench Press' }));
+  const sheet = screen.getByRole('dialog', { name: 'Barbell Bench Press' });
+
+  await within(sheet).findByRole('button', { name: 'Try again' });
+  within(sheet).getByText(howToFor('Barbell Bench Press').setup);
+  expect(within(sheet).getAllByRole('listitem').map((li) => li.textContent)).toEqual(howToFor('Barbell Bench Press').steps);
+});

@@ -569,7 +569,10 @@ function PlanTab({ ctx }) {
             <Card>
               {plan.blocks.map((b) => (
                 <div key={b.id} style={{ marginBottom: 12 }}>
-                  <div className="block-tag"><span className="bar" />{b.name} <span className={`block-kind ${b.blockType}`} style={{ marginLeft: 6 }}>{b.blockType}</span></div>
+                  <div className="block-tag" style={{ width: '100%' }}>
+                    <span className="bar" />{b.name} <span className={`block-kind ${b.blockType}`} style={{ marginLeft: 6 }}>{b.blockType}</span>
+                    {b.blockType === 'single' || b.blockType === 'dropset' ? <span style={{ marginLeft: 'auto' }}><ExerciseGuide name={b.exercises[0].name} state={s} /></span> : null}
+                  </div>
                   {b.blockType === 'single' || b.blockType === 'dropset' ? (
                     <div className="target-line">
                       <span className="tt">Sets <b>{b.exercises[0].sets}</b></span>
@@ -585,7 +588,12 @@ function PlanTab({ ctx }) {
                         <span className="tt rest">Rest/round <b>{b.restAfterRoundSec}s</b></span>
                       </div>
                       <ul className="meal-items">
-                        {b.exercises.map((e) => <li key={e.name}>{e.name} — {e.targetReps} @ RPE {e.targetRpe}</li>)}
+                        {b.exercises.map((e) => (
+                          <li key={e.name} className="plan-ex-row">
+                            <span>{e.name} — {e.targetReps} @ RPE {e.targetRpe}</span>
+                            <ExerciseGuide name={e.name} state={s} />
+                          </li>
+                        ))}
                       </ul>
                     </div>
                   )}
@@ -2378,7 +2386,7 @@ function MoreTab({ ctx }) {
 
           <SectionTitle>Credits</SectionTitle>
           <Card>
-            <div className="hint" style={{ margin: 0 }}>Exercise matching data by <a href="https://movekit.com" target="_blank" rel="noopener noreferrer">MoveKit</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. The how-to steps are written for this app.</div>
+            <div className="hint" style={{ margin: 0 }}>Interactive 3D exercise demos by <a href="https://github.com/cihataykas/talktofit-3d-exercises" target="_blank" rel="noopener noreferrer">TalktoFit 3D Exercises</a> (MIT License, Mustafa Cihat Aykaş). 3D gym equipment meshes by <a href="https://github.com/devteamdrew/gym3d" target="_blank" rel="noopener noreferrer">gym3d</a> (MIT License, devteamdrew). Exercise matching data by <a href="https://movekit.com" target="_blank" rel="noopener noreferrer">MoveKit</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. The how-to steps are written for this app.</div>
           </Card>
         </div>
       </div>

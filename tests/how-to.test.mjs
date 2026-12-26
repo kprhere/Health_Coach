@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 
 import { EXERCISES, PROGRAM } from '../src/data.js';
-import { HOW_TO, howToFor, movekitUrl } from '../src/howTo.js';
+import { HOW_TO, howToFor, movekitUrl, DEMO_3D, demo3dFor } from '../src/howTo.js';
 
 // Attendance entries, not movements: there is no technique to explain.
 const NOT_MOVEMENTS = ['Badminton', 'BodyBalance Class', 'Walk or badminton'];
@@ -55,5 +55,25 @@ test('MoveKit media is linked to, never embedded', () => {
   for (const file of readdirSync(new URL('../src/', import.meta.url))) {
     const text = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
     assert.ok(!text.includes('previews.movekit.com'), `${file} embeds MoveKit media`);
+  }
+});
+
+test('DEMO_3D maps 100+ known exercises to valid TalktoFit 3D slugs', () => {
+  const keys = Object.keys(DEMO_3D);
+  assert.ok(keys.length >= 100, `expected >= 100 mapped exercises, got ${keys.length}`);
+  for (const name of keys) {
+    assert.ok(Object.hasOwn(HOW_TO, name), `orphaned DEMO_3D entry: ${name}`);
+    assert.match(DEMO_3D[name], /^[a-z0-9-]+$/, `invalid slug for ${name}: ${DEMO_3D[name]}`);
+  }
+});
+
+test('demo3dFor handles verified slugs and rejects unknown/prototype names', () => {
+  assert.equal(demo3dFor('Barbell Bench Press'), 'barbell-bench-press');
+  assert.equal(demo3dFor('Dips'), 'parallel-bar-dips');
+  assert.equal(demo3dFor('Hammer Strength Incline Press'), 'incline-machine-chest-press');
+  assert.equal(demo3dFor('Kickboard Drill'), 'swim-kick-drill');
+  assert.equal(demo3dFor('Half-Kneeling Hip Flexor Stretch'), 'half-kneeling-hip-flexor-rock');
+  for (const name of ['My Custom Machine', 'constructor', '', undefined]) {
+    assert.equal(demo3dFor(name), null);
   }
 });
