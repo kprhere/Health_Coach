@@ -5,15 +5,18 @@ import { createPortal } from 'react-dom';
 import { BookOpen, ExternalLink } from 'lucide-react';
 import { Sheet } from './components.jsx';
 import { exerciseMeta } from './helpers.js';
-import { howToFor, movekitUrl } from './howTo.js';
+import { howToFor, movekitUrl, demo3dFor } from './howTo.js';
+import { Exercise3DViewer } from './Exercise3DViewer.jsx';
 
-export function ExerciseGuide({ name, state }) {
+export function ExerciseGuide({ name, state, loadPlayer }) {
   const [open, setOpen] = useState(false);
   const guide = howToFor(name);
   const meta = exerciseMeta(name, state);
   // Custom machines have no steps, but may have the cue the user typed in.
   if (!guide && !meta.cue) return null;
   const link = movekitUrl(name);
+  const slug3d = demo3dFor(name);
+  const defaultSex = state?.profile?.gender?.toLowerCase() === 'female' ? 'female' : 'male';
   return (
     <>
       <button className="btn xs ghost guide-btn" onClick={() => setOpen(true)} aria-label={`How to do ${name}`}><BookOpen size={14} /> How to</button>
@@ -23,6 +26,7 @@ export function ExerciseGuide({ name, state }) {
         <div onClick={(e) => e.stopPropagation()}>
           <Sheet title={name} onClose={() => setOpen(false)}>
             <div className="guide">
+              {slug3d ? <Exercise3DViewer key={slug3d} slug={slug3d} defaultSex={defaultSex} loadPlayer={loadPlayer} /> : null}
               {meta.p ? <p className="guide-muscles"><b>Works:</b> {meta.p}{meta.s && meta.s !== '-' ? `. Also ${meta.s}` : ''}</p> : null}
               {guide ? (
                 <>

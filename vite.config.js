@@ -26,6 +26,7 @@ export default defineConfig({
         manualChunks: {
           charts: ['recharts'],
           icons: ['lucide-react'],
+          three: ['three'],
         },
       },
     },
