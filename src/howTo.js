@@ -139,7 +139,7 @@ export const HOW_TO = {
     'Press up until your arms are nearly straight.',
     'Lower slowly to shoulder height, without resting the stack.',
   ], 'selectorized-overhead-press-machine'),
-  'Arnold Press': H('Sit upright with the dumbbells in front of your shoulders, palms facing you.', [
+  'Arnold Press': H('Sit upright on a bench or stand tall with the dumbbells in front of your shoulders, palms facing you.', [
     'Start pressing while opening your elbows out to the sides.',
     'Turn your palms to face forward as the dumbbells pass your head.',
     'Finish with your arms nearly straight, then reverse the turn slowly on the way down.',
@@ -191,7 +191,7 @@ export const HOW_TO = {
     'Curl up until the dumbbells are near your shoulders.',
     'Lower slowly until your arms are straight, without swinging.',
   ], 'dumbbell-hammer-curl'),
-  'Reverse Curl': H('Hold an EZ bar with your palms facing down, hands about shoulder-width.', [
+  'Reverse Curl': H('Hold an EZ bar or straight bar with your palms facing down, hands about shoulder-width.', [
     'Pin your elbows to your sides and keep your wrists straight.',
     'Curl the bar up to about chest height.',
     'Lower slowly to straight arms. Use less weight than a normal curl.',
@@ -375,7 +375,7 @@ export const HOW_TO = {
     'Hold the widest point for a second.',
     'Bring them in slowly so the pads do not slam shut.',
   ], 'machine-hip-abduction'),
-  'Split Squat': H('Stand in a long stagger with a dumbbell in each hand and your back heel lifted.', [
+  'Split Squat': H('Stand in a long stagger with a dumbbell in each hand (front foot flat or on a low plate) and your back heel lifted.', [
     'Keep your torso tall and most of your weight on the front foot.',
     'Drop straight down until your back knee is just above the floor.',
     'Push through the front foot to rise. Your feet stay in place. Then change sides.',
@@ -404,7 +404,7 @@ export const HOW_TO = {
     'Curl your ribs down toward your pelvis, breathing out.',
     'Squeeze your abs, then uncurl slowly.',
   ], 'kneeling-cable-crunch'),
-  'Weighted Decline Crunch': H('Hook your feet on a decline bench and lie back, holding a plate on your chest.', [
+  'Weighted Decline Crunch': H('Hook your feet on a decline bench and lie back, holding a plate on your chest or behind your head.', [
     'Breathe out and curl your ribs toward your hips, one part of your spine at a time.',
     'Stop when your upper back is off the bench. Do not sit all the way up.',
     'Lower over 2 seconds, keeping tension in your abs.',
@@ -464,12 +464,12 @@ export const HOW_TO = {
     'Cross one leg over the other in small, quick movements.',
     'Keep breathing. Raise your legs higher if your lower back starts to lift.',
   ]),
-  'Rainbows': H('Sit leaning back on your hands with your knees bent and feet off the floor.', [
+  'Rainbows': H('Sit tall leaning slightly back (balanced or supported on your hands) with your knees bent and feet off the floor.', [
     'Keep your chest up and your shoulders away from your ears.',
     'Swing both knees up and over in a wide arc to the other side.',
     'Move slowly and keep your ribs still, then arc back.',
   ]),
-  'Knee Tucks': H('Sit on the floor or the edge of a bench, leaning back on your hands with your legs out and feet lifted.', [
+  'Knee Tucks': H('Sit on a mat or the edge of a bench leaning slightly back (balanced or supported on your hands) with your legs out and feet lifted.', [
     'Pull your knees to your chest and tilt your pelvis up.',
     'Squeeze your lower abs for a moment.',
     'Straighten your legs slowly without letting your feet touch down.',
@@ -826,6 +826,31 @@ export const DEMO_3D = {
   'Arsenal Standing Lateral Raise': 'arsenal-standing-lateral-raise',
   'Life Fitness Bicep Curl': 'machine-preacher-curl',
   'Life Fitness Leg Press': 'machine-horizontal-leg-press',
+  // Newly mapped upstream TalktoFit 3D clips
+  'Arsenal Squat': 'pendulum-squat-v-squat',
+  'Hip Hinge Machine': 'lever-romanian-deadlift-plate-loaded',
+  'Foam Rolling': 'thoracic-extension-over-foam-roller',
+  'Hamstring Stretch': 'romanian-deadlift-hamstring-sweeps',
+  'Easy Laps': 'breaststroke-swim',
+  'Breathing Drill': 'freestyle-swim',
+  'Split Squat': 'front-foot-elevated-split-squat',
+  // Custom procedural 3D machines / rigs
+  'Dual Low Pulley Curl': 'dual-low-pulley-curl',
+  'Chest-Assisted Dip': 'assisted-dip-machine',
+  'Assisted Dip': 'assisted-dip-machine',
+  'Weighted Decline Crunch': 'weighted-decline-crunch',
+  'Ab Wheel': 'ab-wheel-rollout',
+  'Toe Touches': 'toe-touches',
+  'Scissor Kicks': 'scissor-kicks',
+  'Arsenal Laying Pec Fly': 'arsenal-laying-pec-fly',
+  'Arsenal Inverted Leg Press': 'arsenal-inverted-leg-press',
+  'Ab Coaster': 'ab-coaster',
+  'Hoist Rotating Crunch': 'hoist-rotating-crunch',
+  'Hoist Oblique Crunch': 'hoist-oblique-crunch',
+  'Knee Tucks': 'knee-tucks',
+  'Rainbows': 'rainbows',
+  'Body Builder Standing Press': 'standing-machine-shoulder-press',
+  'Footwork Drill': 'badminton-footwork',
 };
 
 export const demo3dFor = (name) => (Object.hasOwn(DEMO_3D, name) ? DEMO_3D[name] : null);

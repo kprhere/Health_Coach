@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import * as THREE from 'three';
+
 import {
   CACHE_3D,
   CUSTOM_EXERCISES,
   DATA_BASES,
   buildArsenalLateralRaise,
+  transformJoints,
   fetch3d,
   loadCatalog,
   readClip,
@@ -253,5 +256,135 @@ test('buildArsenalLateralRaise articulates arms, handles, cams, and weight stack
 
     const changed = high.filter((vals, i) => vals.some((v, j) => Math.abs(v - low[i][j]) > 1e-3)).length;
     assert.ok(changed >= 6, `expected arms/handles/cams/stack to move, only ${changed} meshes changed`);
+  }
+});
+
+test('transformJoints applies rigid world-space rotation around pivot plus offset', () => {
+  const skin = {
+    joints: [{ name: 'pelvis' }],
+    now: new Float64Array([
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+    ]),
+  };
+  const pivot = new THREE.Vector3(0, 1, 0);
+  const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+  const offset = new THREE.Vector3(2, 0, -1);
+
+  transformJoints(skin, [0], pivot, quat, offset);
+
+  // Transform a local point p = (1, 1, 0): around pivot (0, 1, 0), +90° Z gives (0, 2, 0); + offset -> (2, 2, -1).
+  const px = 1, py = 1, pz = 0;
+  const m = skin.now;
+  const rx = m[0] * px + m[1] * py + m[2] * pz + m[3];
+  const ry = m[4] * px + m[5] * py + m[6] * pz + m[7];
+  const rz = m[8] * px + m[9] * py + m[10] * pz + m[11];
+  assert.ok(Math.abs(rx - 2) < 1e-6, `expected x=2, got ${rx}`);
+  assert.ok(Math.abs(ry - 2) < 1e-6, `expected y=2, got ${ry}`);
+  assert.ok(Math.abs(rz - -1) < 1e-6, `expected z=-1, got ${rz}`);
+});
+
+test('loadCatalog inherits muscles from baseId when omitted and preserves explicit overrides', async () => {
+  const items = [
+    { id: 'dumbbell-curl', name: 'Dumbbell Curl', muscles: [{ name: 'Biceps', share: 1.0 }], mistakes: [{ id: 'swing', label: 'Swing', region: 'back' }] },
+    { id: 'dumbbell-lateral-raise', name: 'Dumbbell Lateral Raise', muscles: [{ name: 'Shoulders', share: 0.9 }], mistakes: [{ id: 'shrug', label: 'Shrug', region: 'traps' }] },
+  ];
+  const fetchFn = async () => new Response(JSON.stringify(items), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  const catalog = await loadCatalog({ fetchFn, cachesObj: memoryCaches() });
+
+  const dualCurl = catalog.get('dual-low-pulley-curl');
+  assert.ok(dualCurl);
+  assert.deepEqual(dualCurl.muscles, [{ name: 'Biceps', share: 1.0 }]);
+  assert.deepEqual(dualCurl.mistakes, [{ id: 'swing', label: 'Swing', region: 'back' }]);
+
+  const arsenal = catalog.get('arsenal-standing-lateral-raise');
+  assert.deepEqual(arsenal.muscles.map((m) => m.name), ['Side Delts', 'Front Delts', 'Traps']);
+});
+
+test('every CUSTOM_EXERCISES rig builds and updates cleanly for male and female', () => {
+  const jointNames = [
+    'pelvis', 'chest', 'head',
+    'thighL', 'shinL', 'footL', 'upperL', 'fore0L', 'fore1L', 'fore2L', 'gripL',
+    'thighR', 'shinR', 'footR', 'upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR',
+  ];
+  const slugs = Object.keys(CUSTOM_EXERCISES);
+  assert.equal(slugs.length, 16, `expected 16 custom exercises, got ${slugs.length}: ${slugs.join(', ')}`);
+
+  for (const id of slugs) {
+    const entry = CUSTOM_EXERCISES[id];
+    for (const sex of ['male', 'female']) {
+      const now = new Float64Array(jointNames.length * 12);
+      const resetIdentity = () => {
+        now.fill(0);
+        for (let i = 0; i < jointNames.length; i++) {
+          const k = i * 12;
+          now[k] = 1; now[k + 5] = 1; now[k + 10] = 1;
+          const name = jointNames[i];
+          if (name === 'gripL') { now[k + 3] = -0.26; now[k + 7] = 0.90; now[k + 11] = 0.12; }
+          else if (name === 'gripR') { now[k + 3] = 0.26; now[k + 7] = 0.90; now[k + 11] = 0.12; }
+          else if (name === 'pelvis') { now[k + 7] = 0.65; }
+          else if (name === 'thighL' || name === 'thighR') { now[k + 3] = name === 'thighL' ? -0.1 : 0.1; now[k + 7] = 0.55; }
+          else if (name === 'shinL' || name === 'shinR') { now[k + 3] = name === 'shinL' ? -0.1 : 0.1; now[k + 7] = 0.30; }
+          else if (name === 'footL' || name === 'footR') { now[k + 3] = name === 'footL' ? -0.1 : 0.1; now[k + 7] = 0.05; }
+        }
+      };
+      resetIdentity();
+      const skinStub = {
+        joints: jointNames.map((name) => ({ name })),
+        propJoints: [10, 18],
+        spans: new Uint8Array(0),
+        bones: new Uint8Array(0),
+        bind: new Float32Array(0),
+        points: new Float32Array(0),
+        now,
+        frames: 60,
+        pose(frame, _weights, skipBend) {
+          resetIdentity();
+          const t = frame / 60;
+          const lift = 0.4 * Math.sin(t * Math.PI);
+          now[10 * 12 + 7] += lift;
+          now[18 * 12 + 7] += lift;
+          if (!skipBend) { this.bend(); this.shade(); }
+        },
+        bend() {},
+        shade() {},
+        hold(joint, pos, quat) {
+          const k = 12 * joint;
+          pos.set(now[k + 3], now[k + 7], now[k + 11]);
+          quat.set(0, 0, 0, 1);
+        },
+      };
+
+      const rig = entry.buildRig(skinStub, sex);
+      assert.ok(rig.group && rig.group.isGroup, `${id}/${sex}: missing THREE.Group`);
+      assert.ok(rig.camera && Array.isArray(rig.camera.center), `${id}/${sex}: missing camera`);
+      assert.equal(typeof rig.update, 'function', `${id}/${sex}: missing update()`);
+
+      let meshCount = 0;
+      for (const frame of [0, 30]) {
+        if (rig.pose) rig.pose(skinStub, frame, { good: 1 });
+        else skinStub.pose(frame, { good: 1 });
+        rig.update(skinStub);
+        meshCount = 0;
+        rig.group.traverse((obj) => {
+          if (!obj.isMesh) return;
+          meshCount++;
+          assert.ok(obj.geometry, `${id}/${sex}: mesh missing geometry`);
+          assert.ok(obj.material, `${id}/${sex}: mesh missing material`);
+          for (const v of [
+            obj.position.x, obj.position.y, obj.position.z,
+            obj.rotation.x, obj.rotation.y, obj.rotation.z,
+            obj.scale.x, obj.scale.y, obj.scale.z,
+          ]) {
+            assert.ok(Number.isFinite(v), `${id}/${sex} frame ${frame}: non-finite transform ${v}`);
+          }
+        });
+      }
+      assert.ok(meshCount >= 1, `${id}/${sex}: expected at least 1 mesh`);
+    }
   }
 });
