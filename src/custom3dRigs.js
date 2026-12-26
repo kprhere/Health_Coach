@@ -1,0 +1,1475 @@
+// ============================================================
+// custom3dRigs.js - procedural Three.js machines & pose rigs
+// for exercises not faithfully covered by upstream TalktoFit 3D.
+//
+// Flat in src/ so tests/how-to.test.mjs can scan src/ without hitting folders.
+// Pure ES module so Node unit tests can import CUSTOM_EXERCISES and
+// transformJoints directly.
+//
+// Every build* function allocates fresh Three.js materials (no module-level
+// singletons) because ExercisePlayer.clear() disposes every mesh's geometry
+// and material when switching exercises.
+// ============================================================
+import * as THREE from 'three';
+
+const _up = new THREE.Vector3(0, 1, 0);
+const _va = new THREE.Vector3();
+const _vb = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _qTmp = new THREE.Quaternion();
+const _qTmp2 = new THREE.Quaternion();
+const _xAxis = new THREE.Vector3(1, 0, 0);
+const _yAxis = new THREE.Vector3(0, 1, 0);
+
+function makePalette() {
+  return {
+    frame: new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.42, metalness: 0.35 }),
+    charcoal: new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.48, metalness: 0.32 }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x242a32, roughness: 0.68, metalness: 0.15 }),
+    chrome: new THREE.MeshStandardMaterial({ color: 0xd8e0e6, roughness: 0.28, metalness: 0.6 }),
+    pad: new THREE.MeshStandardMaterial({ color: 0x1c2026, roughness: 0.78, metalness: 0.05 }),
+    accent: new THREE.MeshStandardMaterial({ color: 0x34d0de, roughness: 0.35, metalness: 0.2 }),
+    plate: new THREE.MeshStandardMaterial({ color: 0x2b313a, roughness: 0.55, metalness: 0.25 }),
+    cable: new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.55, metalness: 0.2 }),
+    mat: new THREE.MeshStandardMaterial({ color: 0x26313d, roughness: 0.88, metalness: 0.02 }),
+    court: new THREE.MeshStandardMaterial({ color: 0x1e6b4f, roughness: 0.85, metalness: 0.02 }),
+    line: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.7, metalness: 0.0 }),
+    strings: new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.6,
+      transparent: true,
+      opacity: 0.38,
+      side: THREE.DoubleSide,
+    }),
+  };
+}
+
+function addBox(parent, w, h, d, mat, x = 0, y = 0, z = 0) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCyl(parent, r, h, mat, x = 0, y = 0, z = 0, rx = 0, rz = 0, segs = 20) {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, segs), mat);
+  mesh.position.set(x, y, z);
+  if (rx) mesh.rotation.x = rx;
+  if (rz) mesh.rotation.z = rz;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addPlate(parent, radius, thickness, mat, ringMat, x = 0, y = 0, z = 0, axis = 'x') {
+  const plateGroup = new THREE.Group();
+  plateGroup.position.set(x, y, z);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, thickness, 28), mat);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(radius - 0.008, 0.009, 10, 28), mat);
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.24, radius * 0.24, thickness + 0.008, 16), ringMat);
+  if (axis === 'x') {
+    disc.rotation.z = Math.PI / 2;
+    rim.rotation.y = Math.PI / 2;
+    ring.rotation.z = Math.PI / 2;
+  } else if (axis === 'z') {
+    disc.rotation.x = Math.PI / 2;
+    ring.rotation.x = Math.PI / 2;
+  } else {
+    rim.rotation.x = Math.PI / 2;
+  }
+  plateGroup.add(disc, rim, ring);
+  parent.add(plateGroup);
+  return plateGroup;
+}
+
+function stretchMesh(mesh, a, b) {
+  _dir.subVectors(b, a);
+  const length = _dir.length();
+  mesh.visible = length > 0.0001;
+  if (!mesh.visible) return;
+  mesh.position.lerpVectors(a, b, 0.5);
+  mesh.scale.y = length;
+  mesh.quaternion.setFromUnitVectors(_up, _dir.divideScalar(length));
+}
+
+function jointIndex(skin, name, fallback = -1) {
+  if (!skin?.joints) return fallback;
+  const idx = skin.joints.findIndex((j) => j.name === name);
+  return idx >= 0 ? idx : fallback;
+}
+
+function gripJoints(skin) {
+  if (skin?.propJoints?.length >= 2) return [skin.propJoints[0], skin.propJoints[1]];
+  return [jointIndex(skin, 'gripL', -1), jointIndex(skin, 'gripR', -1)];
+}
+
+function boneVertices(skin, boneNames) {
+  if (!skin?.spans?.length || !skin?.bones?.length || !skin?.bind?.length || !skin?.joints?.length) return [];
+  const wanted = new Set(boneNames.map((n) => jointIndex(skin, n, -1)).filter((i) => i >= 0));
+  if (!wanted.size) return [];
+  const out = [];
+  for (let i = 0, ci = 0; i < skin.spans.length; i++) {
+    let bestB = skin.bones[ci];
+    let bestW = -1;
+    for (let j = 0; j < skin.spans[i]; j++, ci++) {
+      const w = skin.bind[4 * ci + 3];
+      if (w > bestW) {
+        bestW = w;
+        bestB = skin.bones[ci];
+      }
+    }
+    if (wanted.has(bestB)) out.push(i);
+  }
+  return out;
+}
+
+function boneBounds(skin, indices, fallback = null) {
+  if (!indices?.length || !skin?.points?.length) return fallback;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const p = skin.points;
+  for (let k = 0; k < indices.length; k++) {
+    const i = 3 * indices[k];
+    const x = p[i];
+    const y = p[i + 1];
+    const z = p[i + 2];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return Number.isFinite(minY) ? [minX, maxX, minY, maxY, minZ, maxZ] : fallback;
+}
+
+function findJointPivot(skin, boneA, boneB, fallback) {
+  if (!skin?.spans?.length || !skin?.bones?.length || !skin?.bind?.length || !skin?.points?.length) {
+    return fallback.clone();
+  }
+  const idxA = jointIndex(skin, boneA, -1);
+  const idxB = jointIndex(skin, boneB, -1);
+  if (idxA < 0 || idxB < 0) return fallback.clone();
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let cnt = 0;
+  const p = skin.points;
+  for (let i = 0, ci = 0; i < skin.spans.length; i++) {
+    let hasA = false;
+    let hasB = false;
+    for (let j = 0; j < skin.spans[i]; j++, ci++) {
+      const w = skin.bind[4 * ci + 3];
+      if (skin.bones[ci] === idxA && w > 0.2) hasA = true;
+      if (skin.bones[ci] === idxB && w > 0.2) hasB = true;
+    }
+    if (hasA && hasB) {
+      sx += p[3 * i];
+      sy += p[3 * i + 1];
+      sz += p[3 * i + 2];
+      cnt++;
+    }
+  }
+  return cnt ? new THREE.Vector3(sx / cnt, sy / cnt, sz / cnt) : fallback.clone();
+}
+
+// Rigid world-space left-multiply on skin.now row-major 3x4 joint matrices:
+// A' = R * A, b' = R * (b - P) + P + D.
+export function transformJoints(skin, indices, pivot, quat, offset = null) {
+  const { now, joints } = skin;
+  if (!now || !joints?.length) return;
+  const e = _mat4.makeRotationFromQuaternion(quat).elements;
+  // Column-major -> rows
+  const r00 = e[0]; const r01 = e[4]; const r02 = e[8];
+  const r10 = e[1]; const r11 = e[5]; const r12 = e[9];
+  const r20 = e[2]; const r21 = e[6]; const r22 = e[10];
+  const px = pivot.x; const py = pivot.y; const pz = pivot.z;
+  const ox = offset ? offset.x : 0;
+  const oy = offset ? offset.y : 0;
+  const oz = offset ? offset.z : 0;
+
+  const list = indices ?? Array.from({ length: joints.length }, (_, i) => i);
+  for (const idx of list) {
+    if (idx < 0 || idx >= joints.length) continue;
+    const k = 12 * idx;
+    const m0 = now[k]; const m1 = now[k + 1]; const m2 = now[k + 2]; const m3 = now[k + 3];
+    const m4 = now[k + 4]; const m5 = now[k + 5]; const m6 = now[k + 6]; const m7 = now[k + 7];
+    const m8 = now[k + 8]; const m9 = now[k + 9]; const m10 = now[k + 10]; const m11 = now[k + 11];
+
+    now[k] = r00 * m0 + r01 * m4 + r02 * m8;
+    now[k + 1] = r00 * m1 + r01 * m5 + r02 * m9;
+    now[k + 2] = r00 * m2 + r01 * m6 + r02 * m10;
+
+    now[k + 4] = r10 * m0 + r11 * m4 + r12 * m8;
+    now[k + 5] = r10 * m1 + r11 * m5 + r12 * m9;
+    now[k + 6] = r10 * m2 + r11 * m6 + r12 * m10;
+
+    now[k + 8] = r20 * m0 + r21 * m4 + r22 * m8;
+    now[k + 9] = r20 * m1 + r21 * m5 + r22 * m9;
+    now[k + 10] = r20 * m2 + r21 * m6 + r22 * m10;
+
+    const dx = m3 - px;
+    const dy = m7 - py;
+    const dz = m11 - pz;
+    now[k + 3] = r00 * dx + r01 * dy + r02 * dz + px + ox;
+    now[k + 7] = r10 * dx + r11 * dy + r12 * dz + py + oy;
+    now[k + 11] = r20 * dx + r21 * dy + r22 * dz + pz + oz;
+  }
+}
+
+function addWeightStack(group, pal, { x, z, height, baseY = 0.27, movingBaseY = 0.60, maxRise = 0.34, width = 0.22, depth = 0.12 }) {
+  addBox(group, 0.04, height, depth + 0.14, pal.dark, x - (width / 2 + 0.05), height / 2, z);
+  addBox(group, 0.04, height, depth + 0.14, pal.dark, x + (width / 2 + 0.05), height / 2, z);
+  addBox(group, width + 0.14, 0.05, depth + 0.16, pal.dark, x, height, z);
+  addBox(group, width + 0.02, Math.max(0.18, movingBaseY - 0.16), depth + 0.01, pal.dark, x, baseY, z);
+  const rodOffset = width * 0.4;
+  addCyl(group, 0.011, height - 0.08, pal.chrome, x - rodOffset, (height - 0.08) / 2 + 0.04, z, 0, 0, 12);
+  addCyl(group, 0.011, height - 0.08, pal.chrome, x + rodOffset, (height - 0.08) / 2 + 0.04, z, 0, 0, 12);
+  const block = addBox(group, width, 0.22, depth, pal.frame, x, movingBaseY, z);
+  const pin = addCyl(group, 0.011, 0.09, pal.accent, x + width / 2 + 0.035, movingBaseY + 0.02, z, 0, Math.PI / 2, 12);
+  const belt = addBox(group, 0.032, 1, 0.012, pal.dark, x, height * 0.7, z);
+  return {
+    setLevel(norm) {
+      const n = Math.max(0, Math.min(1, norm));
+      const y = movingBaseY + n * maxRise;
+      block.position.y = y;
+      pin.position.y = y + 0.02;
+      const top = height - 0.03;
+      const bot = y + 0.10;
+      const len = Math.max(0.06, top - bot);
+      belt.scale.y = len;
+      belt.position.y = (top + bot) / 2;
+    },
+  };
+}
+
+function addFloorMat(group, pal, width = 1.95, depth = 0.75, thickness = 0.016, z = 0.12) {
+  return addBox(group, width, thickness, depth, pal.mat, 0, thickness / 2, z);
+}
+
+// ---- 1. Arsenal Strength M1 Standing Lateral Raise (EOS #64) ----
+export function buildArsenalLateralRaise(skin, sex = 'male') {
+  const female = sex === 'female';
+  const py = female ? 1.42 : 1.48;
+  const px = female ? 0.19 : 0.22;
+  const pz = -0.25;
+  const baseY = female ? 0.80 : 0.82;
+
+  const group = new THREE.Group();
+  const pal = makePalette();
+
+  // Floor base H-frame + bolted foot pads.
+  addBox(group, 0.56, 0.04, 0.12, pal.dark, 0, 0.02, -0.36);
+  addBox(group, 0.56, 0.04, 0.12, pal.dark, 0, 0.02, -0.66);
+  addBox(group, 0.14, 0.04, 0.42, pal.dark, 0, 0.02, -0.51);
+  // Central vertical square column.
+  addBox(group, 0.10, py + 0.04, 0.10, pal.frame, 0, (py + 0.04) / 2, -0.36);
+  // Top horizontal crossbeam + dark ARSENAL STRENGTH nameplate recess.
+  addBox(group, 0.60, 0.13, 0.11, pal.frame, 0, py, -0.30);
+  addBox(group, 0.40, 0.075, 0.01, pal.dark, 0, py, -0.244);
+  // Rear strut connecting top beam to the weight stack housing.
+  addBox(group, 0.10, 0.09, 0.28, pal.frame, 0, py, -0.46);
+  for (const side of [-1, 1]) {
+    addCyl(group, 0.036, 0.15, pal.dark, side * px, py, -0.31, Math.PI / 2, 0, 20);
+    const gusset = addBox(group, 0.03, 0.18, 0.06, pal.frame, side * (px * 0.48), py - 0.11, -0.34);
+    gusset.rotation.z = side * 0.52;
+  }
+
+  // Rear shrouded selectorized weight stack housing + chrome guide rods.
+  addBox(group, 0.04, py + 0.02, 0.26, pal.dark, -0.17, (py + 0.02) / 2, -0.58);
+  addBox(group, 0.04, py + 0.02, 0.26, pal.dark, 0.17, (py + 0.02) / 2, -0.58);
+  addBox(group, 0.38, 0.05, 0.28, pal.dark, 0, py + 0.02, -0.58);
+  addBox(group, 0.24, 0.42, 0.13, pal.dark, 0, 0.27, -0.58);
+  addCyl(group, 0.012, py - 0.08, pal.chrome, -0.09, (py - 0.08) / 2 + 0.04, -0.58, 0, 0, 12);
+  addCyl(group, 0.012, py - 0.08, pal.chrome, 0.09, (py - 0.08) / 2 + 0.04, -0.58, 0, 0, 12);
+
+  const stackBaseY = 0.62;
+  const stackBlock = addBox(group, 0.22, 0.22, 0.12, pal.frame, 0, stackBaseY, -0.58);
+  const stackPin = addCyl(group, 0.012, 0.09, pal.accent, 0.145, stackBaseY + 0.02, -0.58, 0, Math.PI / 2, 12);
+  const belt = addBox(group, 0.036, 1, 0.012, pal.dark, 0, 1.0, -0.49);
+
+  const arms = [-1, 1].map((side) => {
+    const cam = new THREE.Group();
+    cam.position.set(side * px, py, -0.37);
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.045, 28), pal.dark);
+    wheel.rotation.x = Math.PI / 2;
+    cam.add(wheel);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.056, 16), pal.chrome);
+    hub.rotation.x = Math.PI / 2;
+    cam.add(hub);
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.09, 0.052), pal.frame);
+    spoke.position.y = -0.045;
+    cam.add(spoke);
+    group.add(cam);
+
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1, 0.045), pal.frame);
+    const teardrop = new THREE.Mesh(new THREE.BoxGeometry(0.068, 1, 0.052), pal.dark);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 16), pal.chrome);
+    handle.rotation.x = Math.PI / 2;
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.02, 16), pal.frame);
+    cap.rotation.x = Math.PI / 2;
+    group.add(beam, teardrop, handle, cap);
+
+    return { side, cam, beam, teardrop, handle, cap };
+  });
+
+  const handPos = new THREE.Vector3();
+  const joints = gripJoints(skin);
+
+  const update = (curSkin) => {
+    let sumY = 0;
+    let count = 0;
+    arms.forEach((arm, idx) => {
+      const joint = joints[idx];
+      if (joint < 0) return;
+      curSkin.hold(joint, handPos, _qTmp);
+      sumY += handPos.y;
+      count += 1;
+
+      const pivX = arm.side * px;
+      const dx = handPos.x - pivX;
+      const dy = handPos.y - py;
+      const len = Math.max(0.18, Math.hypot(dx, dy));
+      const angle = Math.atan2(dx, -dy);
+      arm.cam.rotation.z = angle;
+
+      const beamLen = len * 0.78;
+      const ux = dx / len;
+      const uy = dy / len;
+      arm.beam.scale.y = beamLen;
+      arm.beam.position.set(pivX + ux * (beamLen / 2), py + uy * (beamLen / 2), pz);
+      arm.beam.rotation.z = angle;
+
+      const dropLen = len * 0.28;
+      const dropCenter = len - dropLen / 2;
+      arm.teardrop.scale.y = dropLen;
+      arm.teardrop.position.set(pivX + ux * dropCenter, py + uy * dropCenter, pz);
+      arm.teardrop.rotation.z = angle;
+
+      const tipZ = handPos.z + 0.08;
+      const handleLen = Math.max(0.24, tipZ - pz);
+      arm.handle.scale.y = handleLen;
+      arm.handle.position.set(handPos.x, handPos.y, (pz + tipZ) / 2);
+      arm.cap.position.set(handPos.x, handPos.y, tipZ);
+    });
+
+    if (count > 0) {
+      const avgY = sumY / count;
+      const norm = Math.max(0, Math.min(1, (avgY - baseY) / 0.58));
+      const blockY = stackBaseY + norm * 0.34;
+      stackBlock.position.y = blockY;
+      stackPin.position.y = blockY + 0.02;
+      const beltTop = py - 0.02;
+      const beltBottom = blockY + 0.10;
+      const beltLen = Math.max(0.08, beltTop - beltBottom);
+      belt.scale.y = beltLen;
+      belt.position.y = (beltTop + beltBottom) / 2;
+    }
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 0.90, -0.18],
+      from: [0.68, 0.18, 0.71],
+      height: 2.35,
+      width: 2.05,
+    },
+  };
+}
+
+// ---- 2. Dual Low Pulley Curl (EOS dual low pulley station) ----
+function buildDualLowPulleyCurl(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const colX = 0.88;
+  const colZ = -0.16;
+  const height = 2.12;
+  const baseY = female ? 0.79 : 0.82;
+
+  const towers = [-1, 1].map((side) => {
+    const cx = side * colX;
+    // Heavy base plate & twin feet
+    addBox(group, 0.36, 0.04, 0.42, pal.dark, cx, 0.02, colZ);
+    // Main column post
+    addBox(group, 0.08, height, 0.08, pal.charcoal, cx, height / 2, colZ);
+    addBox(group, 0.22, 0.05, 0.26, pal.dark, cx, height, colZ);
+    // Selectorized weight stack on outer side of each column
+    const stack = addWeightStack(group, pal, {
+      x: cx + side * 0.14,
+      z: colZ - 0.04,
+      height: 1.68,
+      baseY: 0.26,
+      movingBaseY: 0.56,
+      maxRise: 0.52,
+      width: 0.18,
+      depth: 0.11,
+    });
+    // Low swivel pulley bracket + sheave facing user
+    const pulleyPos = new THREE.Vector3(side * 0.74, 0.16, colZ + 0.02);
+    addBox(group, 0.16, 0.05, 0.08, pal.frame, side * 0.81, 0.16, colZ);
+    addCyl(group, 0.05, 0.028, pal.dark, pulleyPos.x, pulleyPos.y, pulleyPos.z, 0, Math.PI / 2, 20);
+    addCyl(group, 0.016, 0.04, pal.chrome, pulleyPos.x, pulleyPos.y, pulleyPos.z, 0, Math.PI / 2, 12);
+
+    // Chrome stirrup D-handle + grip
+    const handle = new THREE.Group();
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.11, 14), pal.dark);
+    grip.rotation.z = Math.PI / 2;
+    const strapL = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.10, 0.018), pal.chrome);
+    strapL.position.set(-0.055, -0.045, 0);
+    strapL.rotation.z = -0.35;
+    const strapR = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.10, 0.018), pal.chrome);
+    strapR.position.set(0.055, -0.045, 0);
+    strapR.rotation.z = 0.35;
+    handle.add(grip, strapL, strapR);
+    group.add(handle);
+
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 1, 8), pal.cable);
+    group.add(cable);
+
+    return { pulleyPos, stack, handle, cable };
+  });
+
+  // Low floor tie bar connecting the two towers behind the lifter
+  addBox(group, colX * 2, 0.035, 0.06, pal.dark, 0, 0.018, colZ - 0.16);
+
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+
+  const update = (curSkin) => {
+    towers.forEach((tower, idx) => {
+      const j = joints[idx];
+      if (j < 0) return;
+      curSkin.hold(j, handPos, _qTmp);
+      tower.handle.position.copy(handPos);
+      tower.handle.quaternion.copy(_qTmp);
+      _va.set(handPos.x, handPos.y - 0.05, handPos.z);
+      stretchMesh(tower.cable, tower.pulleyPos, _va);
+      tower.stack.setLevel((handPos.y - baseY) / 0.56);
+    });
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 0.96, -0.08],
+      from: [1.55, 0.50, 2.35],
+      height: 2.35,
+      width: 2.25,
+    },
+  };
+}
+
+// ---- 3. Assisted Dip Machine (selectorized knee-pad counterweight) ----
+function buildAssistedDipMachine(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const handleX = female ? 0.27 : 0.28;
+  const handleY = female ? 1.13 : 1.20;
+  const handleZ = female ? 0.25 : 0.28;
+
+  // Floor base rails + twin step-up treads
+  for (const side of [-1, 1]) {
+    addBox(group, 0.08, 0.05, 1.48, pal.dark, side * 0.42, 0.025, -0.22);
+    // Front upright column supporting dip handle
+    addBox(group, 0.08, handleY + 0.06, 0.08, pal.charcoal, side * 0.40, (handleY + 0.06) / 2, 0.44);
+    // Tall outer frame post for overhead pull-up arch
+    addBox(group, 0.07, 2.30, 0.07, pal.frame, side * 0.42, 1.15, -0.78);
+    // Side step-up tread
+    addBox(group, 0.16, 0.035, 0.28, pal.dark, side * 0.34, 0.24, -0.08);
+    // Dip handle bar bracket + angled rubber grip straight through gripL/R
+    addBox(group, 0.16, 0.04, 0.05, pal.frame, side * 0.34, handleY, 0.44);
+    addCyl(group, 0.02, 0.34, pal.pad, side * handleX, handleY, handleZ + 0.03, Math.PI / 2, 0, 16);
+    addCyl(group, 0.023, 0.02, pal.chrome, side * handleX, handleY, handleZ - 0.14, Math.PI / 2, 0, 14);
+  }
+  // Base crossmembers
+  addBox(group, 0.92, 0.05, 0.10, pal.dark, 0, 0.025, -0.92);
+  addBox(group, 0.92, 0.05, 0.10, pal.dark, 0, 0.025, 0.44);
+  // Overhead chin-bar arch
+  addBox(group, 0.92, 0.07, 0.08, pal.frame, 0, 2.28, -0.78);
+  addCyl(group, 0.018, 0.88, pal.chrome, 0, 2.20, -0.60, 0, Math.PI / 2, 16);
+
+  // Rear selectorized counterweight tower at Z = -0.82 (safely behind feet reaching -0.69)
+  const stack = addWeightStack(group, pal, {
+    x: 0,
+    z: -0.82,
+    height: 1.92,
+    baseY: 0.28,
+    movingBaseY: 0.56,
+    maxRise: 0.48,
+    width: 0.28,
+    depth: 0.14,
+  });
+
+  // Twin vertical chrome guide rods for the kneeling assist pad carriage
+  const padZ = 0.06;
+  addCyl(group, 0.016, 1.38, pal.chrome, -0.18, 0.72, padZ - 0.24, 0, 0, 12);
+  addCyl(group, 0.016, 1.38, pal.chrome, 0.18, 0.72, padZ - 0.24, 0, 0, 12);
+  addBox(group, 0.46, 0.05, 0.06, pal.dark, 0, 0.05, padZ - 0.24);
+  addBox(group, 0.46, 0.05, 0.06, pal.dark, 0, 1.40, padZ - 0.24);
+
+  // Moving horizontal cushioned knee-assist pad + bracket
+  const kneeCarriage = new THREE.Group();
+  const padThick = 0.06;
+  addBox(kneeCarriage, 0.44, padThick, 0.42, pal.pad, 0, -padThick / 2, padZ);
+  addBox(kneeCarriage, 0.42, 0.03, 0.26, pal.charcoal, 0, -padThick - 0.015, padZ - 0.08);
+  addBox(kneeCarriage, 0.06, 0.14, 0.06, pal.frame, -0.18, -0.06, padZ - 0.24);
+  addBox(kneeCarriage, 0.06, 0.14, 0.06, pal.frame, 0.18, -0.06, padZ - 0.24);
+  group.add(kneeCarriage);
+
+  const kneeVerts = boneVertices(skin, ['thighL', 'thighR', 'shinL', 'shinR']);
+  const initTopY = female ? 0.61 : 0.64;
+
+  const update = (curSkin) => {
+    const b = boneBounds(curSkin, kneeVerts);
+    const kneeMinY = b ? Math.max(0.28, Math.min(1.05, b[2])) : initTopY;
+    kneeCarriage.position.y = kneeMinY;
+    // Counterweight rises as knees dip down.
+    const norm = (initTopY - kneeMinY) / 0.28;
+    stack.setLevel(Math.max(0, Math.min(1, norm)));
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 1.15, -0.05],
+      from: [2.10, 0.55, 1.95],
+      height: 2.55,
+      width: 1.95,
+    },
+  };
+}
+
+// ---- 4. Weighted Decline Crunch (25 lb Olympic plate on decline bench) ----
+function buildWeightedDeclineCrunch(skin) {
+  const group = new THREE.Group();
+  const pal = makePalette();
+  // 25 lb Olympic plate slightly enlarged with cyan accent ring so it reads clearly behind the head.
+  const plate = addPlate(group, 0.175, 0.032, pal.plate, pal.accent, 0, 0.6, -0.7, 'z');
+  const joints = gripJoints(skin);
+  const posL = new THREE.Vector3();
+  const posR = new THREE.Vector3();
+
+  const update = (curSkin) => {
+    if (joints[0] < 0 || joints[1] < 0) return;
+    curSkin.hold(joints[0], posL, _qTmp);
+    curSkin.hold(joints[1], posR, _qTmp2);
+    plate.position.lerpVectors(posL, posR, 0.5);
+    // Offset slightly back/down behind the hands so the plate stays visible outside the skull silhouette.
+    plate.position.y -= 0.025;
+    plate.position.z -= 0.055;
+    const dy = plate.position.y - 0.55;
+    const dz = plate.position.z + 0.35;
+    plate.rotation.set(Math.atan2(dz, Math.max(0.15, dy)) * 0.45 - 0.65, 0, 0);
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 0.72, -0.05],
+      from: [1.95, 0.45, 0.75],
+      height: 1.65,
+      width: 1.85,
+    },
+  };
+}
+
+// ---- 5. Ab Wheel Rollout (kneeling rollout tilted onto floor wheel) ----
+function buildAbWheelRollout(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const wheelR = 0.105;
+  const matThick = 0.02;
+  const wheelCenterY = matThick + wheelR; // 0.125m
+  const kneeZ = female ? -0.31 : -0.33;
+  const kneeY = 0.055;
+  const kneePivot = new THREE.Vector3(0, kneeY, kneeZ);
+
+  addFloorMat(group, pal, 0.78, 1.98, matThick, 0.25);
+  // Thick knee pad right under the knees
+  addBox(group, 0.48, 0.036, 0.28, pal.pad, 0, matThick + 0.018, kneeZ);
+
+  // Ab wheel assembly (tire + cyan hub + steel axle + dual foam grips)
+  const wheelRoot = new THREE.Group();
+  const spinner = new THREE.Group();
+  const tire = new THREE.Mesh(new THREE.CylinderGeometry(wheelR, wheelR, 0.055, 28), pal.dark);
+  tire.rotation.z = Math.PI / 2;
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(wheelR * 0.62, wheelR * 0.62, 0.06, 20), pal.accent);
+  rim.rotation.z = Math.PI / 2;
+  const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.064, wheelR * 1.15, 0.022), pal.dark);
+  spinner.add(tire, rim, spoke);
+  wheelRoot.add(spinner);
+
+  const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.36, 12), pal.chrome);
+  axle.rotation.z = Math.PI / 2;
+  wheelRoot.add(axle);
+  for (const side of [-1, 1]) {
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.13, 14), pal.pad);
+    grip.rotation.z = Math.PI / 2;
+    grip.position.x = side * 0.135;
+    wheelRoot.add(grip);
+  }
+  group.add(wheelRoot);
+
+  const joints = gripJoints(skin);
+  const posL = new THREE.Vector3();
+  const posR = new THREE.Vector3();
+  const handMid = new THREE.Vector3();
+  let startZ = null;
+
+  const pose = (curSkin, frame, weights) => {
+    curSkin.pose(frame, weights, true);
+    if (joints[0] >= 0 && joints[1] >= 0) {
+      curSkin.hold(joints[0], posL, _qTmp);
+      curSkin.hold(joints[1], posR, _qTmp2);
+      handMid.lerpVectors(posL, posR, 0.5);
+      const dy = handMid.y - kneeY;
+      const dz = handMid.z - kneeZ;
+      const dist = Math.max(0.25, Math.hypot(dy, dz));
+      const curAng = Math.atan2(dy, dz);
+      const clamped = Math.max(-0.95, Math.min(0.95, (wheelCenterY - kneeY) / dist));
+      const rotX = curAng - Math.asin(clamped);
+      _qTmp.setFromAxisAngle(_xAxis, rotX);
+      transformJoints(curSkin, null, kneePivot, _qTmp);
+    }
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  const update = (curSkin) => {
+    if (joints[0] < 0 || joints[1] < 0) return;
+    curSkin.hold(joints[0], posL, _qTmp);
+    curSkin.hold(joints[1], posR, _qTmp2);
+    handMid.lerpVectors(posL, posR, 0.5);
+    if (startZ === null) startZ = handMid.z;
+    wheelRoot.position.set(handMid.x, Math.max(wheelCenterY, handMid.y), handMid.z);
+    spinner.rotation.x = (handMid.z - startZ) / wheelR;
+  };
+
+  return {
+    group,
+    pose,
+    update,
+    camera: {
+      center: [0, 0.42, 0.25],
+      from: [2.15, 0.65, 0.85],
+      height: 1.35,
+      width: 2.15,
+    },
+  };
+}
+
+// ---- 6. Arsenal Laying Pec Fly (plate-loaded supine fly machine) ----
+function buildArsenalLayingPecFly(skin) {
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const pivY = 0.28;
+  const pivX = 0.44;
+  const pivZ = -0.39;
+
+  // Floor base crossmember & upright pivot pedestals
+  addBox(group, 1.12, 0.04, 0.14, pal.dark, 0, 0.02, pivZ);
+  addBox(group, 0.14, 0.04, 0.44, pal.dark, -pivX, 0.02, pivZ);
+  addBox(group, 0.14, 0.04, 0.44, pal.dark, pivX, 0.02, pivZ);
+
+  const arms = [-1, 1].map((side) => {
+    addBox(group, 0.09, pivY, 0.10, pal.charcoal, side * pivX, pivY / 2, pivZ);
+    addCyl(group, 0.036, 0.12, pal.dark, side * pivX, pivY, pivZ, Math.PI / 2, 0, 18);
+
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1, 0.048), pal.charcoal);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.16, 14), pal.chrome);
+    handle.rotation.x = Math.PI / 2;
+    const armPivot = new THREE.Group();
+    armPivot.position.set(side * pivX, pivY, pivZ);
+    // Outward weight horn + bumper plate rotating with the lever arm
+    const horn = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.26, 14), pal.chrome);
+    horn.rotation.z = Math.PI / 2;
+    horn.position.set(side * 0.14, 0.06, 0);
+    armPivot.add(horn);
+    addPlate(armPivot, 0.145, 0.034, pal.plate, pal.chrome, side * 0.20, 0.06, 0, 'x');
+    group.add(beam, handle, armPivot);
+
+    return { side, beam, handle, armPivot, pivot: new THREE.Vector3(side * pivX, pivY, pivZ) };
+  });
+
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+
+  const update = (curSkin) => {
+    arms.forEach((arm, idx) => {
+      const j = joints[idx];
+      if (j < 0) return;
+      curSkin.hold(j, handPos, _qTmp);
+      _va.set(handPos.x, handPos.y, pivZ);
+      stretchMesh(arm.beam, arm.pivot, _va);
+      arm.handle.position.set(handPos.x, handPos.y, handPos.z);
+      arm.armPivot.rotation.z = Math.atan2(handPos.x - arm.pivot.x, handPos.y - arm.pivot.y) * -1;
+    });
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 0.62, -0.15],
+      from: [1.55, 0.85, 1.85],
+      height: 1.65,
+      width: 1.95,
+    },
+  };
+}
+
+// ---- 7. Arsenal Inverted Leg Press (vertical sled press) ----
+function buildArsenalInvertedLegPress(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const shiftY = female ? 0.25 : 0.28;
+  const rotQuat = new THREE.Quaternion().setFromAxisAngle(_xAxis, -Math.PI / 4);
+  const offset = new THREE.Vector3(0, shiftY, 0);
+  const origin = new THREE.Vector3(0, 0, 0);
+
+  const sledZ = female ? -0.50 : -0.53;
+  const colX = 0.50;
+  const colH = 2.08;
+
+  // Heavy base frame + supine back pad (top at Y = 0.24) + extended head pad
+  addBox(group, 1.12, 0.05, 1.66, pal.dark, 0, 0.025, -0.40);
+  addBox(group, 0.48, 0.14, 0.96, pal.charcoal, 0, 0.10, -0.40);
+  addBox(group, 0.50, 0.07, 1.00, pal.pad, 0, 0.205, -0.40); // top at 0.24
+  addBox(group, 0.28, 0.07, 0.28, pal.pad, 0, 0.205, -1.04);
+
+  // Twin vertical chrome guide columns + top crossbeam
+  for (const side of [-1, 1]) {
+    addBox(group, 0.08, colH, 0.08, pal.charcoal, side * (colX + 0.06), colH / 2, sledZ);
+    addCyl(group, 0.022, colH - 0.06, pal.chrome, side * colX, colH / 2, sledZ, 0, 0, 14);
+  }
+  addBox(group, (colX + 0.10) * 2, 0.09, 0.12, pal.charcoal, 0, colH, sledZ);
+
+  // Side grab handles
+  const handles = [-1, 1].map((side) => {
+    const h = addCyl(group, 0.017, 0.22, pal.chrome, side * 0.28, 0.34, -0.22, Math.PI / 2, 0, 14);
+    addBox(group, 0.04, 0.14, 0.04, pal.dark, side * 0.28, 0.25, -0.22);
+    return h;
+  });
+
+  // Vertically sliding steel footplate sled + twin upper weight horns & stacked bumper plates
+  const sled = new THREE.Group();
+  addBox(sled, 0.84, 0.05, 0.56, pal.charcoal, 0, 0.025, sledZ);
+  addBox(sled, 0.80, 0.015, 0.52, pal.dark, 0, 0.002, sledZ);
+  addBox(sled, 1.04, 0.07, 0.08, pal.frame, 0, 0.09, sledZ);
+  for (const side of [-1, 1]) {
+    addCyl(sled, 0.022, 0.26, pal.chrome, side * 0.44, 0.16, sledZ, 0, Math.PI / 2, 14);
+    addPlate(sled, 0.175, 0.042, pal.plate, pal.chrome, side * 0.50, 0.16, sledZ, 'x');
+    addPlate(sled, 0.175, 0.042, pal.plate, pal.chrome, side * 0.55, 0.16, sledZ, 'x');
+    addBox(sled, 0.07, 0.22, 0.09, pal.dark, side * colX, 0.11, sledZ);
+  }
+  group.add(sled);
+
+  const footVerts = boneVertices(skin, ['footL', 'footR']);
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+
+  const pose = (curSkin, frame, weights) => {
+    curSkin.pose(frame, weights, true);
+    transformJoints(curSkin, null, origin, rotQuat, offset);
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  const update = (curSkin) => {
+    const b = boneBounds(curSkin, footVerts);
+    const footMinY = b ? Math.max(0.58, Math.min(1.75, b[2])) : 1.05;
+    sled.position.y = footMinY;
+    handles.forEach((h, idx) => {
+      if (joints[idx] < 0) return;
+      curSkin.hold(joints[idx], handPos, _qTmp);
+      h.position.set(handPos.x, Math.max(0.26, handPos.y), handPos.z);
+    });
+  };
+
+  return {
+    group,
+    pose,
+    update,
+    camera: {
+      center: [0, 0.98, -0.48],
+      from: [2.25, 0.72, 1.45],
+      height: 2.55,
+      width: 2.35,
+    },
+  };
+}
+
+// ---- 8. Ab Coaster CTL (curved track knee-lift machine) ----
+function buildAbCoaster(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const rotQuat = new THREE.Quaternion().setFromAxisAngle(_xAxis, 0.58);
+  const origin = new THREE.Vector3(0, 0, 0);
+
+  const railX = 0.22;
+  const railCurve = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(0, 0.34, 0.08),
+    new THREE.Vector3(0, 0.22, 0.54),
+    new THREE.Vector3(0, 0.56, 1.02),
+  );
+
+  // Base floor frame
+  addBox(group, 0.68, 0.045, 1.24, pal.dark, 0, 0.022, 0.50);
+
+  // Twin curved rail tubes
+  for (const side of [-1, 1]) {
+    const tubeGeo = new THREE.TubeGeometry(railCurve, 28, 0.026, 12, false);
+    const tube = new THREE.Mesh(tubeGeo, pal.chrome);
+    tube.position.x = side * railX;
+    group.add(tube);
+  }
+  // Support struts under curved rails
+  addBox(group, 0.54, 0.32, 0.06, pal.charcoal, 0, 0.18, 0.08);
+  addBox(group, 0.54, 0.20, 0.06, pal.charcoal, 0, 0.12, 0.54);
+
+  // Front upright console with padded elbow rests & grab handles
+  const consoleZ = female ? 0.84 : 0.92;
+  const elbowY = female ? 0.96 : 1.00;
+  addBox(group, 0.10, elbowY, 0.10, pal.charcoal, 0, elbowY / 2, consoleZ + 0.10);
+  addBox(group, 0.56, 0.06, 0.12, pal.charcoal, 0, elbowY - 0.04, consoleZ + 0.08);
+  for (const side of [-1, 1]) {
+    const pad = addBox(group, 0.12, 0.055, 0.30, pal.pad, side * 0.22, elbowY - 0.01, consoleZ - 0.02);
+    pad.rotation.x = 0.22;
+    addCyl(group, 0.016, 0.16, pal.chrome, side * 0.22, elbowY + 0.05, consoleZ + 0.08, Math.PI / 2, 0, 14);
+  }
+
+  // Sliding knee carriage with side plate-loading horns & small plates
+  const carriage = new THREE.Group();
+  addBox(carriage, 0.48, 0.055, 0.34, pal.pad, 0, 0.028, 0);
+  addBox(carriage, 0.46, 0.04, 0.24, pal.charcoal, 0, -0.02, 0);
+  for (const side of [-1, 1]) {
+    addCyl(carriage, 0.014, 0.16, pal.chrome, side * 0.30, -0.01, 0, 0, Math.PI / 2, 12);
+    addPlate(carriage, 0.095, 0.028, pal.plate, pal.chrome, side * 0.34, -0.01, 0, 'x');
+  }
+  group.add(carriage);
+
+  const shinVerts = boneVertices(skin, ['shinL', 'shinR']);
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+
+  const pose = (curSkin, frame, weights) => {
+    curSkin.pose(frame, weights, true);
+    transformJoints(curSkin, null, origin, rotQuat);
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  const update = (curSkin) => {
+    const b = boneBounds(curSkin, shinVerts);
+    if (b) {
+      const zMid = (b[4] + b[5]) / 2;
+      const t = Math.max(0.05, Math.min(0.95, (zMid - 0.14) / (1.02 - 0.14)));
+      railCurve.getPoint(t, _va);
+      carriage.position.set(0, Math.max(0.18, b[2] - 0.04), _va.z);
+    } else {
+      railCurve.getPoint(0.35, _va);
+      carriage.position.copy(_va);
+    }
+    if (joints[0] >= 0) {
+      curSkin.hold(joints[0], handPos, _qTmp);
+      carriage.rotation.x = -0.18;
+    }
+  };
+
+  return {
+    group,
+    pose,
+    update,
+    camera: {
+      center: [0, 0.88, 0.35],
+      from: [2.25, 0.65, 0.95],
+      height: 2.25,
+      width: 2.15,
+    },
+  };
+}
+
+// ---- 9. Hoist Rotating Crunch & Hoist Oblique Crunch ----
+function buildHoistCrunch(skin, _sex = 'male', mode = 'rotating') {
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const pivot = new THREE.Vector3(0, 0.58, 0.04);
+  const legNames = ['thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR'];
+  const legIdx = legNames.map((n) => jointIndex(skin, n, -1)).filter((i) => i >= 0);
+
+  // Hoist curved floor base + rear selectorized weight stack
+  addBox(group, 0.72, 0.045, 1.32, pal.dark, 0, 0.022, -0.14);
+  const stack = addWeightStack(group, pal, {
+    x: 0,
+    z: -0.78,
+    height: 1.48,
+    baseY: 0.26,
+    movingBaseY: 0.50,
+    maxRise: 0.36,
+    width: 0.24,
+    depth: 0.13,
+  });
+
+  // Backrest upright + pad angled behind the reclined torso so the spine never clips through
+  const backPivot = new THREE.Group();
+  backPivot.position.set(0, 0.48, -0.58);
+  backPivot.rotation.x = -0.42;
+  addBox(backPivot, 0.08, 0.56, 0.08, pal.charcoal, 0, 0.28, -0.06);
+  addBox(backPivot, 0.36, 0.50, 0.07, pal.pad, 0, 0.29, 0.02);
+  group.add(backPivot);
+
+  // Swiveling lower carriage (seat pad + shin roller pad rotating around Y by yaw)
+  const swivel = new THREE.Group();
+  swivel.position.set(0, 0.44, 0.04);
+  addBox(swivel, 0.08, 0.42, 0.08, pal.charcoal, 0, -0.21, 0);
+  addBox(swivel, 0.40, 0.065, 0.36, pal.pad, 0, 0.01, 0.04);
+  addBox(swivel, 0.06, 0.32, 0.06, pal.frame, 0, -0.10, 0.40);
+  addCyl(swivel, 0.055, 0.44, pal.pad, 0, -0.06, 0.52, 0, Math.PI / 2, 18);
+  group.add(swivel);
+
+  // Articulated overhead crunch handle arms tracking gripL/gripR
+  const armBaseL = new THREE.Vector3(-0.24, 1.04, -0.46);
+  const armBaseR = new THREE.Vector3(0.24, 1.04, -0.46);
+  const armMeshes = [armBaseL, armBaseR].map((base) => {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.042, 1, 0.042), pal.charcoal);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.14, 14), pal.chrome);
+    grip.rotation.z = Math.PI / 2;
+    group.add(beam, grip);
+    return { base, beam, grip };
+  });
+
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+  let curYaw = mode === 'oblique' ? 0.46 : 0;
+
+  const pose = (curSkin, frame, weights) => {
+    curSkin.pose(frame, weights, true);
+    curYaw = mode === 'oblique'
+      ? 0.46
+      : 0.46 * Math.sin((2 * Math.PI * frame) / Math.max(1, curSkin.frames));
+    _qTmp.setFromAxisAngle(_yAxis, curYaw);
+    transformJoints(curSkin, legIdx, pivot, _qTmp);
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  const update = (curSkin) => {
+    swivel.rotation.y = curYaw;
+    let avgY = 0.85;
+    let cnt = 0;
+    armMeshes.forEach((arm, idx) => {
+      if (joints[idx] < 0) return;
+      curSkin.hold(joints[idx], handPos, _qTmp);
+      avgY += handPos.y;
+      cnt++;
+      stretchMesh(arm.beam, arm.base, handPos);
+      arm.grip.position.copy(handPos);
+    });
+    if (cnt > 0) {
+      avgY = (avgY - 0.85) / cnt;
+      // Crunch down/forward lifts weight stack
+      stack.setLevel(Math.max(0, Math.min(1, (1.10 - avgY) / 0.34)));
+    }
+  };
+
+  return {
+    group,
+    pose,
+    update,
+    camera: {
+      center: [0, 0.72, 0.05],
+      from: [1.95, 0.65, 1.75],
+      height: 1.85,
+      width: 1.85,
+    },
+  };
+}
+
+// ---- 10. Scissor Kicks (flat back, alternating crossover flutter) ----
+function buildScissorKicks(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  addFloorMat(group, pal, 0.75, 1.98, 0.015, 0.16);
+
+  const leftLeg = ['thighL', 'shinL', 'footL'].map((n) => jointIndex(skin, n, -1)).filter((i) => i >= 0);
+  const rightLeg = ['thighR', 'shinR', 'footR'].map((n) => jointIndex(skin, n, -1)).filter((i) => i >= 0);
+  let hipL = new THREE.Vector3(-0.075, female ? 0.13 : 0.18, 0.15);
+  let hipR = new THREE.Vector3(0.075, female ? 0.13 : 0.18, 0.15);
+  let pivotsReady = false;
+
+  const pose = (curSkin, frame) => {
+    curSkin.pose(0, { good: 1 }, true);
+    if (!pivotsReady && curSkin.spans?.length) {
+      curSkin.bend();
+      hipL = findJointPivot(curSkin, 'pelvis', 'thighL', hipL);
+      hipR = findJointPivot(curSkin, 'pelvis', 'thighR', hipR);
+      pivotsReady = true;
+    }
+    const phase = (2 * Math.PI * frame) / Math.max(1, curSkin.frames);
+    const pitchL = -0.20 - 0.11 * Math.cos(phase);
+    const pitchR = -0.20 + 0.11 * Math.cos(phase);
+    const yawCross = 0.05 - 0.11 * Math.cos(2 * phase);
+
+    _qTmp.setFromAxisAngle(_yAxis, yawCross);
+    _qTmp2.setFromAxisAngle(_xAxis, pitchL);
+    _qTmp.multiply(_qTmp2);
+    transformJoints(curSkin, leftLeg, hipL, _qTmp);
+
+    _qTmp.setFromAxisAngle(_yAxis, -yawCross);
+    _qTmp2.setFromAxisAngle(_xAxis, pitchR);
+    _qTmp.multiply(_qTmp2);
+    transformJoints(curSkin, rightLeg, hipR, _qTmp);
+
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  return {
+    group,
+    pose,
+    update: () => {},
+    camera: {
+      center: [0, 0.28, 0.15],
+      from: [1.55, 0.85, 1.65],
+      height: 1.15,
+      width: 2.05,
+    },
+  };
+}
+
+// ---- 11. Toe Touches (straight legs vertical, crunching hands toward toes) ----
+function buildToeTouches(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  addFloorMat(group, pal, 0.75, 1.98, 0.015, 0.15);
+
+  const pelvisIdx = jointIndex(skin, 'pelvis', 0);
+  const legIdx = ['thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR']
+    .map((n) => jointIndex(skin, n, -1))
+    .filter((i) => i >= 0);
+
+  let savedLegs = null;
+  let peakPelvis = new THREE.Vector3();
+
+  const initLegs = (curSkin) => {
+    const fPeak = Math.floor(Math.max(0, curSkin.frames - 1) * 0.5);
+    curSkin.pose(fPeak, { good: 1 }, true);
+    if (curSkin.spans?.length) curSkin.bend();
+    const hipL = findJointPivot(curSkin, 'pelvis', 'thighL', new THREE.Vector3(-0.075, female ? 0.09 : 0.11, 0.26));
+    const hipR = findJointPivot(curSkin, 'pelvis', 'thighR', new THREE.Vector3(0.075, female ? 0.09 : 0.11, 0.26));
+    const hipMid = new THREE.Vector3().lerpVectors(hipL, hipR, 0.5);
+    _qTmp.setFromAxisAngle(_xAxis, -0.52);
+    transformJoints(curSkin, legIdx, hipMid, _qTmp);
+    savedLegs = legIdx.map((idx) => curSkin.now.slice(idx * 12, idx * 12 + 12));
+    const pk = pelvisIdx * 12;
+    peakPelvis.set(curSkin.now[pk + 3], curSkin.now[pk + 7], curSkin.now[pk + 11]);
+  };
+
+  const pose = (curSkin, frame) => {
+    if (!savedLegs) initLegs(curSkin);
+    const frames = Math.max(1, curSkin.frames);
+    const s = 0.5 - 0.5 * Math.cos((2 * Math.PI * frame) / frames);
+    const fSrc = Math.round((0.23 + 0.16 * s) * Math.max(0, frames - 1));
+    curSkin.pose(fSrc, { good: 1 }, true);
+    const pk = pelvisIdx * 12;
+    const dx = curSkin.now[pk + 3] - peakPelvis.x;
+    const dy = curSkin.now[pk + 7] - peakPelvis.y;
+    const dz = curSkin.now[pk + 11] - peakPelvis.z;
+    legIdx.forEach((idx, i) => {
+      const k = idx * 12;
+      const src = savedLegs[i];
+      for (let c = 0; c < 12; c++) curSkin.now[k + c] = src[c];
+      curSkin.now[k + 3] += dx;
+      curSkin.now[k + 7] += dy;
+      curSkin.now[k + 11] += dz;
+    });
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  return {
+    group,
+    pose,
+    update: () => {},
+    camera: {
+      center: [0, 0.62, 0.15],
+      from: [2.25, 0.78, 1.15],
+      height: 2.05,
+      width: 2.15,
+    },
+  };
+}
+
+// ---- 12. Knee Tucks (seated V-sit pulling knees in & extending legs) ----
+function buildKneeTucks(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  addFloorMat(group, pal, 0.75, 1.95, 0.015, 0.15);
+
+  const legIdx = ['thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR']
+    .map((n) => jointIndex(skin, n, -1))
+    .filter((i) => i >= 0);
+  const shinFootL = ['shinL', 'footL'].map((n) => jointIndex(skin, n, -1)).filter((i) => i >= 0);
+  const shinFootR = ['shinR', 'footR'].map((n) => jointIndex(skin, n, -1)).filter((i) => i >= 0);
+  let hipMid = new THREE.Vector3(0, female ? 0.09 : 0.11, -0.04);
+  let kneeL = new THREE.Vector3(-0.08, 0.34, 0.24);
+  let kneeR = new THREE.Vector3(0.08, 0.34, 0.24);
+  let pivotsReady = false;
+
+  const pose = (curSkin, frame) => {
+    const fCenter = Math.floor(Math.max(0, curSkin.frames - 1) * 0.25);
+    curSkin.pose(fCenter, { good: 1 }, true);
+    if (!pivotsReady && curSkin.spans?.length) {
+      curSkin.bend();
+      const hipL = findJointPivot(curSkin, 'pelvis', 'thighL', hipMid);
+      const hipR = findJointPivot(curSkin, 'pelvis', 'thighR', hipMid);
+      hipMid.lerpVectors(hipL, hipR, 0.5);
+      kneeL = findJointPivot(curSkin, 'thighL', 'shinL', kneeL);
+      kneeR = findJointPivot(curSkin, 'thighR', 'shinR', kneeR);
+      pivotsReady = true;
+    }
+    const tuck = 0.5 - 0.5 * Math.cos((2 * Math.PI * frame) / Math.max(1, curSkin.frames));
+    const hipPitch = -0.42 * tuck + 0.22 * (1 - tuck);
+    const kneePitch = 0.58 * tuck - 0.34 * (1 - tuck);
+
+    _qTmp.setFromAxisAngle(_xAxis, hipPitch);
+    transformJoints(curSkin, legIdx, hipMid, _qTmp);
+
+    _va.copy(kneeL).sub(hipMid).applyQuaternion(_qTmp).add(hipMid);
+    _vb.copy(kneeR).sub(hipMid).applyQuaternion(_qTmp).add(hipMid);
+    _qTmp2.setFromAxisAngle(_xAxis, kneePitch);
+    transformJoints(curSkin, shinFootL, _va, _qTmp2);
+    transformJoints(curSkin, shinFootR, _vb, _qTmp2);
+
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  return {
+    group,
+    pose,
+    update: () => {},
+    camera: {
+      center: [0, 0.42, 0.15],
+      from: [1.95, 0.65, 1.05],
+      height: 1.25,
+      width: 1.85,
+    },
+  };
+}
+
+// ---- 13. Rainbows (seated V-sit arcing legs side to side) ----
+function buildRainbows(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+  addFloorMat(group, pal, 0.95, 1.95, 0.015, 0.18);
+
+  const legIdx = ['thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR']
+    .map((n) => jointIndex(skin, n, -1))
+    .filter((i) => i >= 0);
+  let hipMid = new THREE.Vector3(0, female ? 0.09 : 0.11, -0.04);
+  let pivotsReady = false;
+
+  const pose = (curSkin, frame) => {
+    const fCenter = Math.floor(Math.max(0, curSkin.frames - 1) * 0.25);
+    curSkin.pose(fCenter, { good: 1 }, true);
+    if (!pivotsReady && curSkin.spans?.length) {
+      curSkin.bend();
+      const hipL = findJointPivot(curSkin, 'pelvis', 'thighL', hipMid);
+      const hipR = findJointPivot(curSkin, 'pelvis', 'thighR', hipMid);
+      hipMid.lerpVectors(hipL, hipR, 0.5);
+      pivotsReady = true;
+    }
+    const phase = (2 * Math.PI * frame) / Math.max(1, curSkin.frames);
+    const yaw = 0.52 * Math.sin(phase);
+    const pitch = -0.22 * Math.cos(phase) * Math.cos(phase);
+
+    _qTmp.setFromAxisAngle(_yAxis, yaw);
+    _qTmp2.setFromAxisAngle(_xAxis, pitch);
+    _qTmp.multiply(_qTmp2);
+    transformJoints(curSkin, legIdx, hipMid, _qTmp);
+    curSkin.bend();
+    curSkin.shade();
+  };
+
+  return {
+    group,
+    pose,
+    update: () => {},
+    camera: {
+      center: [0, 0.42, 0.18],
+      from: [1.35, 0.95, 1.75],
+      height: 1.25,
+      width: 1.85,
+    },
+  };
+}
+
+// ---- 14. Standing Machine Shoulder Press (Body Builder Standing Press) ----
+function buildStandingMachineShoulderPress(skin) {
+  const group = new THREE.Group();
+  const pal = makePalette();
+  const pivY = 1.62;
+  const pivZ = -0.44;
+  const pivX = 0.28;
+
+  // Floor base & rear center upright column
+  addBox(group, 0.78, 0.045, 0.62, pal.dark, 0, 0.022, pivZ - 0.10);
+  addBox(group, 0.12, 2.15, 0.12, pal.charcoal, 0, 1.075, pivZ);
+  addBox(group, 0.68, 0.10, 0.12, pal.frame, 0, pivY, pivZ);
+
+  const arms = [-1, 1].map((side) => {
+    const pivot = new THREE.Vector3(side * pivX, pivY, pivZ);
+    addCyl(group, 0.036, 0.15, pal.dark, side * pivX, pivY, pivZ, Math.PI / 2, 0, 18);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1, 0.055), pal.frame);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.18, 14), pal.chrome);
+    handle.rotation.z = Math.PI / 2;
+    // Rear weight horn & plate rotating with arm
+    const hornGroup = new THREE.Group();
+    hornGroup.position.copy(pivot);
+    const horn = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.26, 14), pal.chrome);
+    horn.rotation.z = Math.PI / 2;
+    horn.position.set(side * 0.14, 0, -0.22);
+    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.048, 0.26), pal.charcoal);
+    strut.position.set(side * 0.04, 0, -0.13);
+    hornGroup.add(strut, horn);
+    addPlate(hornGroup, 0.155, 0.036, pal.plate, pal.chrome, side * 0.21, 0, -0.22, 'x');
+    group.add(beam, handle, hornGroup);
+    return { pivot, beam, handle, hornGroup };
+  });
+
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+
+  const update = (curSkin) => {
+    arms.forEach((arm, idx) => {
+      if (joints[idx] < 0) return;
+      curSkin.hold(joints[idx], handPos, _qTmp);
+      stretchMesh(arm.beam, arm.pivot, handPos);
+      arm.handle.position.copy(handPos);
+      arm.hornGroup.rotation.x = -Math.atan2(handPos.y - arm.pivot.y, Math.max(0.2, handPos.z - arm.pivot.z));
+    });
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 1.22, -0.10],
+      from: [1.80, 0.58, 2.30],
+      height: 2.75,
+      width: 2.10,
+    },
+  };
+}
+
+// ---- 15. Badminton Footwork (green court lines + racket) ----
+function buildBadmintonFootwork(skin) {
+  const group = new THREE.Group();
+  const pal = makePalette();
+
+  // Green court surface + white center & service T-lines
+  addBox(group, 2.4, 0.012, 1.8, pal.court, 0, 0.006, 0);
+  addBox(group, 0.035, 0.014, 1.72, pal.line, 0, 0.007, 0);
+  addBox(group, 2.32, 0.014, 0.035, pal.line, 0, 0.007, 0.58);
+  addBox(group, 2.32, 0.014, 0.035, pal.line, 0, 0.007, -0.58);
+
+  // Lightweight 3D badminton racket attached to gripR
+  const racket = new THREE.Group();
+  racket.scale.setScalar(1.18);
+  addCyl(racket, 0.014, 0.14, pal.dark, 0, 0.04, 0, 0, 0, 12); // grip handle
+  addCyl(racket, 0.0045, 0.24, pal.accent, 0, 0.22, 0, 0, 0, 10); // carbon shaft
+  const head = new THREE.Group();
+  head.position.set(0, 0.44, 0);
+  const frame = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.008, 10, 28), pal.frame);
+  frame.scale.set(0.86, 1.12, 1);
+  const strings = new THREE.Mesh(new THREE.CircleGeometry(0.102, 24), pal.strings);
+  strings.scale.set(0.86, 1.12, 1);
+  head.add(frame, strings);
+  racket.add(head);
+  group.add(racket);
+
+  const gripR = gripJoints(skin)[1];
+  const handPos = new THREE.Vector3();
+  const tilt = new THREE.Quaternion().setFromAxisAngle(_xAxis, 0.65);
+
+  const update = (curSkin) => {
+    if (gripR < 0) return;
+    curSkin.hold(gripR, handPos, _qTmp);
+    racket.position.copy(handPos);
+    racket.quaternion.copy(_qTmp).multiply(tilt);
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 0.92, -0.05],
+      from: [0.35, 0.85, 2.75],
+      height: 2.35,
+      width: 2.35,
+    },
+  };
+}
+
+export const CUSTOM_EXERCISES = {
+  'arsenal-standing-lateral-raise': {
+    id: 'arsenal-standing-lateral-raise',
+    name: 'Arsenal Standing Lateral Raise',
+    baseId: 'dumbbell-lateral-raise',
+    skipProp: true,
+    muscles: [
+      { name: 'Side Delts', share: 1.0 },
+      { name: 'Front Delts', share: 0.4 },
+      { name: 'Traps', share: 0.4 },
+    ],
+    mistakes: [
+      { id: 'swing', label: 'Body swings to help', region: 'back' },
+      { id: 'high', label: 'Arms go too high', region: 'shoulders' },
+      { id: 'bent', label: 'Elbows bend too much', region: 'elbows' },
+    ],
+    frames: 96,
+    fps: 30,
+    buildRig: buildArsenalLateralRaise,
+  },
+  'dual-low-pulley-curl': {
+    id: 'dual-low-pulley-curl',
+    name: 'Dual Low Pulley Curl',
+    baseId: 'dumbbell-curl',
+    skipProp: true,
+    buildRig: buildDualLowPulleyCurl,
+  },
+  'assisted-dip-machine': {
+    id: 'assisted-dip-machine',
+    name: 'Assisted Dip Machine',
+    baseId: 'parallel-bar-dips',
+    skipStationary: true,
+    skipShadows: true,
+    buildRig: buildAssistedDipMachine,
+  },
+  'weighted-decline-crunch': {
+    id: 'weighted-decline-crunch',
+    name: 'Weighted Decline Crunch',
+    baseId: 'dumbbell-decline-crunch-behind-head',
+    skipProp: true,
+    buildRig: buildWeightedDeclineCrunch,
+  },
+  'ab-wheel-rollout': {
+    id: 'ab-wheel-rollout',
+    name: 'Ab Wheel Rollout',
+    baseId: 'suspension-kneeling-rollout',
+    skipStationary: true,
+    skipParts: true,
+    skipShadows: true,
+    buildRig: buildAbWheelRollout,
+  },
+  'arsenal-laying-pec-fly': {
+    id: 'arsenal-laying-pec-fly',
+    name: 'Arsenal Laying Pec Fly',
+    baseId: 'dumbbell-chest-fly',
+    skipProp: true,
+    buildRig: buildArsenalLayingPecFly,
+  },
+  'arsenal-inverted-leg-press': {
+    id: 'arsenal-inverted-leg-press',
+    name: 'Arsenal Inverted Leg Press',
+    baseId: 'machine-leg-press',
+    skipPieces: true,
+    skipStationary: true,
+    skipShadows: true,
+    buildRig: buildArsenalInvertedLegPress,
+  },
+  'ab-coaster': {
+    id: 'ab-coaster',
+    name: 'Ab Coaster',
+    baseId: 'captains-chair-knee-raise',
+    skipStationary: true,
+    skipShadows: true,
+    buildRig: buildAbCoaster,
+  },
+  'hoist-rotating-crunch': {
+    id: 'hoist-rotating-crunch',
+    name: 'Hoist Rotating Crunch',
+    baseId: 'machine-crunch',
+    skipPieces: true,
+    skipStationary: true,
+    skipParts: true,
+    skipShadows: true,
+    mistakes: [],
+    buildRig: (skin, sex) => buildHoistCrunch(skin, sex, 'rotating'),
+  },
+  'hoist-oblique-crunch': {
+    id: 'hoist-oblique-crunch',
+    name: 'Hoist Oblique Crunch',
+    baseId: 'machine-crunch',
+    skipPieces: true,
+    skipStationary: true,
+    skipParts: true,
+    skipShadows: true,
+    mistakes: [],
+    buildRig: (skin, sex) => buildHoistCrunch(skin, sex, 'oblique'),
+  },
+  'scissor-kicks': {
+    id: 'scissor-kicks',
+    name: 'Scissor Kicks',
+    baseId: 'lying-straight-leg-raise',
+    skipStationary: true,
+    mistakes: [],
+    buildRig: buildScissorKicks,
+  },
+  'toe-touches': {
+    id: 'toe-touches',
+    name: 'Toe Touches',
+    baseId: 'v-up',
+    skipStationary: true,
+    mistakes: [],
+    buildRig: buildToeTouches,
+  },
+  'knee-tucks': {
+    id: 'knee-tucks',
+    name: 'Knee Tucks',
+    baseId: 'bodyweight-russian-twist',
+    skipStationary: true,
+    mistakes: [],
+    buildRig: buildKneeTucks,
+  },
+  rainbows: {
+    id: 'rainbows',
+    name: 'Rainbows',
+    baseId: 'bodyweight-russian-twist',
+    skipStationary: true,
+    mistakes: [],
+    buildRig: buildRainbows,
+  },
+  'standing-machine-shoulder-press': {
+    id: 'standing-machine-shoulder-press',
+    name: 'Body Builder Standing Press',
+    baseId: 'standing-dumbbell-overhead-press',
+    skipProp: true,
+    buildRig: buildStandingMachineShoulderPress,
+  },
+  'badminton-footwork': {
+    id: 'badminton-footwork',
+    name: 'Badminton Footwork Drill',
+    baseId: 'bodyweight-alternating-lateral-lunge',
+    buildRig: buildBadmintonFootwork,
+  },
+};

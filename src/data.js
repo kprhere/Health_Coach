@@ -129,7 +129,7 @@ export const EXERCISES = {
   'Incline Dumbbell Press': X('Upper Chest', 'Front Delts, Triceps', 'Dumbbells', 'Beginner', 'Upper chest hypertrophy', 'Incline Barbell Press', 'Hammer Strength Incline Press', 'Bench 30 deg, press slightly back over eyes', 'Bench too steep so it becomes a shoulder press'),
   'Incline Barbell Press': X('Upper Chest', 'Front Delts, Triceps', 'Barbell', 'Intermediate', 'Upper chest strength', 'Incline Dumbbell Press', 'Hammer Strength Incline Press', 'Bar to upper chest, elbows under wrists', 'Grip too wide, shoulders shrug up'),
   'Chest Press Machine': X('Chest', 'Triceps, Front Delts', 'Machine', 'Beginner', 'Low-fatigue chest volume', 'Dumbbell Bench Press', 'Hammer Strength Chest Press', 'Set seat so handles are mid-chest, full squeeze', 'Seat too high hitting shoulders'),
-  'Pec Deck': X('Chest', 'Front Delts', 'Machine', 'Beginner', 'Chest isolation and stretch', 'Cable Fly', 'Arsenal Laying Pec Fly', 'Slight elbow bend, squeeze at midline', 'Using shoulders to slam the pads'),
+  'Pec Deck': X('Chest', 'Front Delts', 'Machine', 'Beginner', 'Chest isolation and stretch', 'Cable Fly', 'Life Fitness Pectoral Fly / Arsenal Laying Pec Fly', 'Slight elbow bend, squeeze at midline', 'Rolling shoulders forward or slamming the stack'),
   'Cable Fly': X('Chest', 'Front Delts', 'Cable', 'Beginner', 'Constant-tension chest', 'Pec Deck', 'Arsenal Laying Pec Fly', 'Slight forward lean, hug motion', 'Turning it into a press'),
   'Dips': X('Chest', 'Triceps, Front Delts', 'Bodyweight', 'Intermediate', 'Lower chest and triceps', 'Chest Press Machine', 'Assisted Dip Machine', 'Lean forward for chest, control the bottom', 'Going too deep and stressing shoulders'),
   'Chest-Assisted Dip': X('Chest', 'Triceps, Front Delts', 'Assisted Dip Machine', 'Beginner', 'Lower-chest pressing with controlled assistance', 'Arsenal Laying Pec Fly', 'Assisted Dip Machine', 'Lean slightly forward, let elbows travel back, and use only the pain-free depth', 'Staying upright or sinking deeper than the shoulders tolerate'),
@@ -155,8 +155,8 @@ export const EXERCISES = {
   'Landmine Press': X('Front Delts', 'Upper Chest, Triceps', 'Barbell', 'Beginner', 'Shoulder-friendly pressing', 'Machine Shoulder Press', 'Hammer Strength Iso Shoulder Press', 'Press up and slightly in, ribs down', 'Leaning away from the bar'),
   'Lateral Raise': X('Side Delts', '-', 'Dumbbells', 'Beginner', 'Delt width', 'Cable Lateral Raise', 'Arsenal Standing Lateral Raise', 'Lead with elbows, pour-the-jug tilt', 'Swinging and using traps'),
   'Cable Lateral Raise': X('Side Delts', '-', 'Cable', 'Beginner', 'Constant-tension side delts', 'Lateral Raise', 'Arsenal Standing Lateral Raise', 'Cable behind body, smooth arc', 'Yanking with body English'),
-  'Rear Delt Fly': X('Rear Delts', 'Traps', 'Dumbbells', 'Beginner', 'Rear delt balance', 'Reverse Pec Deck', 'Arsenal Reverse Fly', 'Hinge over, pinkies up, wide arc', 'Using back instead of rear delts'),
-  'Reverse Pec Deck': X('Rear Delts', 'Traps', 'Machine', 'Beginner', 'Isolated rear delts', 'Rear Delt Fly', 'Reverse Pec Deck', 'Slight elbow bend, squeeze back', 'Jerking the handles'),
+  'Rear Delt Fly': X('Rear Delts', 'Traps', 'Dumbbells', 'Beginner', 'Rear delt balance', 'Reverse Pec Deck', 'Life Fitness Rear Deltoid', 'Hinge over, pinkies up, wide arc', 'Using back instead of rear delts'),
+  'Reverse Pec Deck': X('Rear Delts', 'Traps', 'Machine', 'Beginner', 'Isolated rear delts', 'Rear Delt Fly', 'Life Fitness Rear Deltoid', 'Slight elbow bend, squeeze back', 'Jerking the handles'),
 
   // ---- Biceps ----
   'Barbell Curl': X('Biceps', 'Forearms', 'Barbell', 'Beginner', 'Overloaded biceps', 'Dumbbell Curl', 'EZ-Bar Curl', 'Elbows pinned, no swing', 'Rocking the torso to lift'),

@@ -12,10 +12,13 @@
 // ============================================================
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CUSTOM_EXERCISES, buildArsenalLateralRaise, transformJoints } from './custom3dRigs.js';
+
+export { CUSTOM_EXERCISES, buildArsenalLateralRaise, transformJoints };
 
 export const DATA_BASES = [
-  'https://cdn.jsdelivr.net/gh/cihataykas/talktofit-3d-exercises@v2.0.0/data',
   'https://cihataykas.github.io/talktofit-3d-exercises',
+  'https://cdn.jsdelivr.net/gh/cihataykas/talktofit-3d-exercises@v2.0.0/data',
 ];
 export const CACHE_3D = 'recomp-os-3d-v1';
 
@@ -82,7 +85,20 @@ export function loadCatalog(opts) {
   if (useMemo && catalogPromise) return catalogPromise;
   const p = fetch3d('catalog.json', opts)
     .then((r) => r.json())
-    .then((items) => new Map(items.map((item) => [item.id, item])));
+    .then((items) => {
+      const map = new Map(items.map((item) => [item.id, item]));
+      for (const [id, entry] of Object.entries(CUSTOM_EXERCISES)) {
+        const base = map.get(entry.baseId);
+        map.set(id, {
+          ...entry,
+          muscles: entry.muscles ?? base?.muscles ?? [],
+          mistakes: entry.mistakes ?? base?.mistakes ?? [],
+          frames: entry.frames ?? base?.frames,
+          fps: entry.fps ?? base?.fps,
+        });
+      }
+      return map;
+    });
   if (useMemo) {
     catalogPromise = p;
     p.catch(() => { if (catalogPromise === p) catalogPromise = null; });
@@ -386,7 +402,7 @@ export class Skin {
     return this.paths.has('tempo') && !this.timings.has('tempo');
   }
 
-  pose(frame, weights = { good: 1 }) {
+  pose(frame, weights = { good: 1 }, skipBend = false) {
     const { joints, now, ends, places } = this;
     const n = joints.length;
     now.fill(0);
@@ -446,8 +462,10 @@ export class Skin {
         }
       }
     }
-    this.bend();
-    this.shade();
+    if (!skipBend) {
+      this.bend();
+      this.shade();
+    }
   }
 
   hold(joint, position, turn) {
@@ -601,14 +619,19 @@ export class ExercisePlayer {
   async load(id, sex, opacity = []) {
     this.request?.abort();
     const request = (this.request = new AbortController());
-    const clip = await this.library.clip(id, sex, request.signal);
+    const custom = Object.hasOwn(CUSTOM_EXERCISES, id) ? CUSTOM_EXERCISES[id] : null;
+    const clip = await this.library.clip(custom ? custom.baseId : id, sex, request.signal);
     const { rig, prop, stationary, pieces = [], rigid = [] } = clip.header;
+    const loadProp = prop && !custom?.skipProp;
+    const loadStationary = stationary && !custom?.skipStationary;
+    const loadPieces = custom?.skipPieces ? [] : pieces;
+    const loadRigid = custom?.skipPieces ? [] : rigid;
     const [bones, moving, fixed, texture, ...machine] = await Promise.all([
       this.library.rig(rig),
-      prop ? this.library.equipment(prop) : null,
-      stationary ? this.library.equipment(stationary) : null,
+      loadProp ? this.library.equipment(prop) : null,
+      loadStationary ? this.library.equipment(stationary) : null,
       this.texture(sex),
-      ...[...pieces.map(([name]) => name), ...rigid].map((name) => this.library.equipment(name)),
+      ...[...loadPieces.map(([name]) => name), ...loadRigid].map((name) => this.library.equipment(name)),
     ]);
     if (request.signal.aborted) return false;
 
@@ -636,22 +659,26 @@ export class ExercisePlayer {
       group.add(...props.map(([, object]) => object));
     }
     const parts = [];
-    for (const part of clip.header.parts ?? []) {
-      const mesh = primitive(part);
-      group.add(mesh);
-      if (part.length === 4) parts.push(mesh);
-      else stretch(mesh, part, 4);
+    if (!custom?.skipParts) {
+      for (const part of clip.header.parts ?? []) {
+        const mesh = primitive(part);
+        group.add(mesh);
+        if (part.length === 4) parts.push(mesh);
+        else stretch(mesh, part, 4);
+      }
     }
     machine.forEach((asset, i) => {
       const mesh = equipment(asset);
-      if (i < pieces.length) place(mesh, pieces[i].slice(1), 0);
+      if (i < loadPieces.length) place(mesh, loadPieces[i].slice(1), 0);
       group.add(mesh);
     });
-    const turning = rigid.length ? group.children.slice(-rigid.length) : [];
+    const turning = loadRigid.length ? group.children.slice(-loadRigid.length) : [];
+    const customRig = custom?.buildRig ? custom.buildRig(skin, sex) : null;
+    if (customRig) group.add(customRig.group);
     if (clip.header.water) group.add(surface(clip.header.water));
-    if (clip.header.shadows && !clip.header.water) group.add(floor(clip.header.shadows));
+    if (clip.header.shadows && !clip.header.water && !custom?.skipShadows) group.add(floor(clip.header.shadows));
     this.scene.add(group);
-    this.loaded = { skin, group, body, props, parts, rigid: turning };
+    this.loaded = { skin, group, body, props, parts, rigid: turning, customRig };
 
     this.clock = 0;
     this.last = 0;
@@ -663,7 +690,7 @@ export class ExercisePlayer {
     this.muscle = 0;
     this.opacity = opacity.map((o) => 0.8 * o);
     this.resize();
-    this.home = this.view(clip.header.camera);
+    this.home = this.view(customRig?.camera ?? clip.header.camera);
     this.controls.autoRotate = !still();
     this.look(this.home);
     this.draw();
@@ -816,7 +843,8 @@ export class ExercisePlayer {
   draw() {
     if (!this.loaded) return;
     const { skin, body, props, parts, rigid } = this.loaded;
-    skin.pose(this.frame, this.weights);
+    if (this.loaded.customRig?.pose) this.loaded.customRig.pose(skin, this.frame, this.weights);
+    else skin.pose(this.frame, this.weights);
     const position = body.getAttribute('position').array;
     const normal = body.getAttribute('normal').array;
     for (let i = 0; i < skin.weld.length; i++) {
@@ -834,6 +862,7 @@ export class ExercisePlayer {
     }
     parts.forEach((part, i) => stretch(part, skin.ends, 6 * i));
     rigid.forEach((part, i) => place(part, skin.places, 7 * i));
+    this.loaded.customRig?.update(skin);
     this.options.onFrame?.(this.frame);
   }
 
@@ -915,7 +944,7 @@ export class ExercisePlayer {
     this.camera.updateProjectionMatrix();
     const header = this.loaded?.skin.clip.header;
     if (header) {
-      this.home = this.view(header.camera);
+      this.home = this.view(this.loaded.customRig?.camera ?? header.camera);
       const guide = this.mistake && header.guides?.[this.mistake.id];
       this.move = null;
       this.look(guide ? this.view(guide) : this.home);

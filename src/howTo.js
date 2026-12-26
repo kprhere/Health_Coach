@@ -40,10 +40,10 @@ export const HOW_TO = {
     'Press the handles forward until your arms are nearly straight, and squeeze your chest.',
     'Return slowly until you feel a stretch, stopping before the stack touches down.',
   ], 'machine-chest-press'),
-  'Pec Deck': H('Set the seat so the handles are at chest height. Sit with your back flat on the pad and a slight bend in your elbows.', [
-    'Bring the handles together in a wide arc, as if hugging a tree.',
-    'Squeeze your chest for a second where the handles meet.',
-    'Open slowly until you feel a chest stretch, without letting your shoulders roll forward.',
+  'Pec Deck': H('On the Life Fitness Pectoral Fly / Rear Deltoid machine, pull the top cam pins to swing both arms back into the wide Pectoral Fly start position (a comfortable chest stretch, not behind shoulder comfort). Set the seat so the handles line up with mid-chest and sit with your back flat on the pad.', [
+    'Hold the handles with a slight, fixed bend in your elbows and pull your shoulder blades back against the pad.',
+    'Sweep the handles together in front of your chest in a wide hugging arc and squeeze for 1 second.',
+    'Open slowly until you feel a chest stretch, without letting your shoulders roll forward or the stack slam.',
   ], 'machine-pec-fly'),
   'Cable Fly': H('Set both pulleys at about chest height. Hold a handle in each hand and step forward into a staggered stance.', [
     'Lean slightly forward with a soft bend in your elbows, and keep that bend fixed.',
@@ -139,7 +139,7 @@ export const HOW_TO = {
     'Press up until your arms are nearly straight.',
     'Lower slowly to shoulder height, without resting the stack.',
   ], 'selectorized-overhead-press-machine'),
-  'Arnold Press': H('Sit upright with the dumbbells in front of your shoulders, palms facing you.', [
+  'Arnold Press': H('Sit upright on a bench or stand tall with the dumbbells in front of your shoulders, palms facing you.', [
     'Start pressing while opening your elbows out to the sides.',
     'Turn your palms to face forward as the dumbbells pass your head.',
     'Finish with your arms nearly straight, then reverse the turn slowly on the way down.',
@@ -164,10 +164,10 @@ export const HOW_TO = {
     'Open your arms out wide, leading with your elbows, little fingers up.',
     'Pause at shoulder level and lower slowly. Do not turn it into a row.',
   ], 'dumbbell-rear-delt-fly'),
-  'Reverse Pec Deck': H('Sit facing the pad with your chest against it. Set the handles at shoulder height.', [
-    'Hold the handles with a slight, fixed bend in your elbows.',
-    'Open your arms out and back until they are in line with your shoulders.',
-    'Squeeze for a second, then return slowly.',
+  'Reverse Pec Deck': H('On the Life Fitness Pectoral Fly / Rear Deltoid machine, pull the top cam pins to swing both arms all the way forward together into the Rear Deltoid start position. Set the seat so the handles are at shoulder height and sit facing the pad with your chest flat against it.', [
+    'Hold the handles in front of you (palms facing in or down) with a slight, fixed bend in your elbows.',
+    'Sweep your arms out and back in a wide arc until they line up with your shoulders—do not shrug or pull far past your torso.',
+    'Squeeze your rear delts for 1 second, then return slowly without letting the stack touch down.',
   ], 'reverse-pec-deck'),
 
   // ---- Biceps ----
@@ -191,7 +191,7 @@ export const HOW_TO = {
     'Curl up until the dumbbells are near your shoulders.',
     'Lower slowly until your arms are straight, without swinging.',
   ], 'dumbbell-hammer-curl'),
-  'Reverse Curl': H('Hold an EZ bar with your palms facing down, hands about shoulder-width.', [
+  'Reverse Curl': H('Hold an EZ bar or straight bar with your palms facing down, hands about shoulder-width.', [
     'Pin your elbows to your sides and keep your wrists straight.',
     'Curl the bar up to about chest height.',
     'Lower slowly to straight arms. Use less weight than a normal curl.',
@@ -375,7 +375,7 @@ export const HOW_TO = {
     'Hold the widest point for a second.',
     'Bring them in slowly so the pads do not slam shut.',
   ], 'machine-hip-abduction'),
-  'Split Squat': H('Stand in a long stagger with a dumbbell in each hand and your back heel lifted.', [
+  'Split Squat': H('Stand in a long stagger with a dumbbell in each hand (front foot flat or on a low plate) and your back heel lifted.', [
     'Keep your torso tall and most of your weight on the front foot.',
     'Drop straight down until your back knee is just above the floor.',
     'Push through the front foot to rise. Your feet stay in place. Then change sides.',
@@ -404,7 +404,7 @@ export const HOW_TO = {
     'Curl your ribs down toward your pelvis, breathing out.',
     'Squeeze your abs, then uncurl slowly.',
   ], 'kneeling-cable-crunch'),
-  'Weighted Decline Crunch': H('Hook your feet on a decline bench and lie back, holding a plate on your chest.', [
+  'Weighted Decline Crunch': H('Hook your feet on a decline bench and lie back, holding a plate on your chest or behind your head.', [
     'Breathe out and curl your ribs toward your hips, one part of your spine at a time.',
     'Stop when your upper back is off the bench. Do not sit all the way up.',
     'Lower over 2 seconds, keeping tension in your abs.',
@@ -464,12 +464,12 @@ export const HOW_TO = {
     'Cross one leg over the other in small, quick movements.',
     'Keep breathing. Raise your legs higher if your lower back starts to lift.',
   ]),
-  'Rainbows': H('Sit leaning back on your hands with your knees bent and feet off the floor.', [
+  'Rainbows': H('Sit tall leaning slightly back (balanced or supported on your hands) with your knees bent and feet off the floor.', [
     'Keep your chest up and your shoulders away from your ears.',
     'Swing both knees up and over in a wide arc to the other side.',
     'Move slowly and keep your ribs still, then arc back.',
   ]),
-  'Knee Tucks': H('Sit on the floor or the edge of a bench, leaning back on your hands with your legs out and feet lifted.', [
+  'Knee Tucks': H('Sit on a mat or the edge of a bench leaning slightly back (balanced or supported on your hands) with your legs out and feet lifted.', [
     'Pull your knees to your chest and tilt your pelvis up.',
     'Squeeze your lower abs for a moment.',
     'Straighten your legs slowly without letting your feet touch down.',
@@ -673,11 +673,12 @@ export const HOW_TO = {
     'Squeeze your lower abs at the top.',
     'Lower slowly without letting the carriage drop. Turn your knees to one side to work the obliques.',
   ]),
-  'Arsenal Standing Lateral Raise': H('Adjust the machine so its pivots line up with your shoulders. Stand tall with your arms against the pads or handles.', [
-    'Lead with your elbows and raise your arms out to the sides.',
-    'Stop at about shoulder height and pause.',
-    'Lower slowly, keeping your torso still and shoulders down.',
-  ], 'machine-lateral-raise'),
+  'Arsenal Standing Lateral Raise': H('Set the pin on the weight stack behind the center post (start light—the belt-driven cam arms keep tension from the bottom). Stand tall in front of the machine with your back to the center post and your shoulders aligned with the top pivots, holding one knurled handle in each hand at your sides.', [
+    'Keep a slight, fixed bend in your elbows, brace your core and pull your shoulders down away from your ears.',
+    'Raise both arms out to the sides in a smooth arc, leading with your elbows, until your arms reach shoulder height.',
+    'Pause for 1 second at the top without shrugging or swinging your torso.',
+    'Lower slowly back toward your sides without letting the weight stack touch down. You can also work one arm at a time.',
+  ]),
   'Arsenal Laying Pec Fly': H('Load both sides equally. Lie back with your shoulder blades pulled together and hold the handles with soft elbows.', [
     'Bring the handles together over your chest in a wide arc.',
     'Squeeze your chest where they meet.',
@@ -822,9 +823,34 @@ export const DEMO_3D = {
   'Life Fitness Abdominal': 'machine-crunch',
   'Life Fitness Torso Rotation': 'selectorized-torso-rotation-machine',
   'Life Fitness Back Extension': 'machine-back-extension',
-  'Arsenal Standing Lateral Raise': 'machine-lateral-raise',
+  'Arsenal Standing Lateral Raise': 'arsenal-standing-lateral-raise',
   'Life Fitness Bicep Curl': 'machine-preacher-curl',
   'Life Fitness Leg Press': 'machine-horizontal-leg-press',
+  // Newly mapped upstream TalktoFit 3D clips
+  'Arsenal Squat': 'pendulum-squat-v-squat',
+  'Hip Hinge Machine': 'lever-romanian-deadlift-plate-loaded',
+  'Foam Rolling': 'thoracic-extension-over-foam-roller',
+  'Hamstring Stretch': 'romanian-deadlift-hamstring-sweeps',
+  'Easy Laps': 'breaststroke-swim',
+  'Breathing Drill': 'freestyle-swim',
+  'Split Squat': 'front-foot-elevated-split-squat',
+  // Custom procedural 3D machines / rigs
+  'Dual Low Pulley Curl': 'dual-low-pulley-curl',
+  'Chest-Assisted Dip': 'assisted-dip-machine',
+  'Assisted Dip': 'assisted-dip-machine',
+  'Weighted Decline Crunch': 'weighted-decline-crunch',
+  'Ab Wheel': 'ab-wheel-rollout',
+  'Toe Touches': 'toe-touches',
+  'Scissor Kicks': 'scissor-kicks',
+  'Arsenal Laying Pec Fly': 'arsenal-laying-pec-fly',
+  'Arsenal Inverted Leg Press': 'arsenal-inverted-leg-press',
+  'Ab Coaster': 'ab-coaster',
+  'Hoist Rotating Crunch': 'hoist-rotating-crunch',
+  'Hoist Oblique Crunch': 'hoist-oblique-crunch',
+  'Knee Tucks': 'knee-tucks',
+  'Rainbows': 'rainbows',
+  'Body Builder Standing Press': 'standing-machine-shoulder-press',
+  'Footwork Drill': 'badminton-footwork',
 };
 
 export const demo3dFor = (name) => (Object.hasOwn(DEMO_3D, name) ? DEMO_3D[name] : null);

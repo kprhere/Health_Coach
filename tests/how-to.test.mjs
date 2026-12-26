@@ -77,3 +77,79 @@ test('demo3dFor handles verified slugs and rejects unknown/prototype names', () 
     assert.equal(demo3dFor(name), null);
   }
 });
+
+test('Arsenal Standing Lateral Raise uses custom standing 3D machine and accurate copy', () => {
+  assert.equal(demo3dFor('Arsenal Standing Lateral Raise'), 'arsenal-standing-lateral-raise');
+  assert.equal(movekitUrl('Arsenal Standing Lateral Raise'), null);
+  const guide = howToFor('Arsenal Standing Lateral Raise');
+  const full = `${guide.setup} ${guide.steps.join(' ')}`;
+  assert.match(full, /knurled/i);
+  assert.match(full, /back to the center post/i);
+  assert.doesNotMatch(full, /\bpads\b/i);
+  assert.doesNotMatch(full, /adjust the machine/i);
+});
+
+test('Life Fitness dual Pec Deck and Reverse Pec Deck describe top cam pin setup', () => {
+  const pec = howToFor('Pec Deck');
+  const rear = howToFor('Reverse Pec Deck');
+  assert.match(`${pec.setup} ${pec.steps.join(' ')}`, /cam pins?.*Pectoral Fly/i);
+  assert.match(`${rear.setup} ${rear.steps.join(' ')}`, /cam pins?.*Rear Deltoid/i);
+  assert.equal(demo3dFor('Pec Deck'), 'machine-pec-fly');
+  assert.equal(demo3dFor('Reverse Pec Deck'), 'reverse-pec-deck');
+  assert.doesNotMatch(EXERCISES['Pec Deck'].err, /\bpads\b/i);
+});
+
+test('every active exercise in PROGRAM has a 3D demo mapped', () => {
+  const missing = [];
+  for (const day of Object.values(PROGRAM.days)) {
+    const plans = [day, day.fallback].filter(Boolean);
+    for (const plan of plans) {
+      const names = [
+        ...(plan.blocks || []).flatMap((b) => b.exercises.map((x) => x.name)),
+        ...['mobility', 'conditioning', 'sport'].flatMap((k) => (plan[k] || []).map((x) => x.name)),
+      ];
+      for (const name of names) {
+        if (!NOT_MOVEMENTS.includes(name) && !demo3dFor(name)) missing.push(name);
+      }
+    }
+  }
+  assert.deepEqual([...new Set(missing)], []);
+});
+
+test('DEMO_3D maps all 127+ valid exercises (leaving only match-play unmapped)', () => {
+  const keys = Object.keys(DEMO_3D);
+  assert.ok(keys.length >= 127, `expected >= 127 mapped exercises, got ${keys.length}`);
+
+  const expected = {
+    // Newly mapped upstream TalktoFit 3D clips
+    'Arsenal Squat': 'pendulum-squat-v-squat',
+    'Hip Hinge Machine': 'lever-romanian-deadlift-plate-loaded',
+    'Foam Rolling': 'thoracic-extension-over-foam-roller',
+    'Hamstring Stretch': 'romanian-deadlift-hamstring-sweeps',
+    'Easy Laps': 'breaststroke-swim',
+    'Breathing Drill': 'freestyle-swim',
+    'Split Squat': 'front-foot-elevated-split-squat',
+    // Custom 3D machines / rigs
+    'Dual Low Pulley Curl': 'dual-low-pulley-curl',
+    'Chest-Assisted Dip': 'assisted-dip-machine',
+    'Assisted Dip': 'assisted-dip-machine',
+    'Weighted Decline Crunch': 'weighted-decline-crunch',
+    'Ab Wheel': 'ab-wheel-rollout',
+    'Toe Touches': 'toe-touches',
+    'Scissor Kicks': 'scissor-kicks',
+    'Arsenal Laying Pec Fly': 'arsenal-laying-pec-fly',
+    'Arsenal Inverted Leg Press': 'arsenal-inverted-leg-press',
+    'Ab Coaster': 'ab-coaster',
+    'Hoist Rotating Crunch': 'hoist-rotating-crunch',
+    'Hoist Oblique Crunch': 'hoist-oblique-crunch',
+    'Knee Tucks': 'knee-tucks',
+    'Rainbows': 'rainbows',
+    'Body Builder Standing Press': 'standing-machine-shoulder-press',
+    'Footwork Drill': 'badminton-footwork',
+  };
+  for (const [name, slug] of Object.entries(expected)) {
+    assert.equal(demo3dFor(name), slug, `${name} should map to ${slug}`);
+  }
+  assert.equal(demo3dFor('Easy Rally'), null);
+  assert.equal(demo3dFor('Game Session'), null);
+});
