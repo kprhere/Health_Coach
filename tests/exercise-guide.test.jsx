@@ -191,3 +191,17 @@ test('3D viewer shows offline fallback with Try again while keeping written step
   within(sheet).getByText(howToFor('Barbell Bench Press').setup);
   expect(within(sheet).getAllByRole('listitem').map((li) => li.textContent)).toEqual(howToFor('Barbell Bench Press').steps);
 });
+
+test('hovering or focusing How to before clicking opens the guide cleanly', async () => {
+  const user = userEvent.setup();
+  const mock = createMockPlayerModule(BENCH_ENTRY);
+  render(<ExerciseGuide name="Barbell Bench Press" state={defaultState()} loadPlayer={mock.loadPlayer} />);
+
+  const btn = screen.getByRole('button', { name: 'How to do Barbell Bench Press' });
+  await user.hover(btn);
+  btn.focus();
+  await user.click(btn);
+  const sheet = screen.getByRole('dialog', { name: 'Barbell Bench Press' });
+  await within(sheet).findByRole('button', { name: 'Chest' });
+  expect(mock.instances[0].calls).toContainEqual(['load', 'barbell-bench-press', 'male', [1, 0.4, 0.4]]);
+});

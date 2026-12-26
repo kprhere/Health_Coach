@@ -17,9 +17,24 @@ export function ExerciseGuide({ name, state, loadPlayer }) {
   const link = movekitUrl(name);
   const slug3d = demo3dFor(name);
   const defaultSex = state?.profile?.gender?.toLowerCase() === 'female' ? 'female' : 'male';
+  const warm = () => {
+    if (!slug3d || loadPlayer) return;
+    void import('./exercise3dPlayer.js')
+      .then((m) => m.prefetchExercise3d?.(slug3d, defaultSex))
+      .catch(() => {});
+  };
   return (
     <>
-      <button className="btn xs ghost guide-btn" onClick={() => setOpen(true)} aria-label={`How to do ${name}`}><BookOpen size={14} /> How to</button>
+      <button
+        className="btn xs ghost guide-btn"
+        onClick={() => setOpen(true)}
+        onPointerEnter={warm}
+        onTouchStart={warm}
+        onFocus={warm}
+        aria-label={`How to do ${name}`}
+      >
+        <BookOpen size={14} /> How to
+      </button>
       {/* Portal: cards are not a safe parent for a fixed overlay. React still
           bubbles its clicks to the logger, so stop them here. */}
       {open ? createPortal(

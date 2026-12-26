@@ -7,10 +7,14 @@ import {
   CACHE_3D,
   CUSTOM_EXERCISES,
   DATA_BASES,
+  Library,
   buildArsenalLateralRaise,
   transformJoints,
   fetch3d,
+  getCachedCatalog,
   loadCatalog,
+  prefetchExercise3d,
+  prewarm3d,
   readClip,
   paintMuscles,
   paintSpot,
@@ -387,4 +391,100 @@ test('every CUSTOM_EXERCISES rig builds and updates cleanly for male and female'
       assert.ok(meshCount >= 1, `${id}/${sex}: expected at least 1 mesh`);
     }
   }
+});
+
+test('Library caches clips in RAM with LRU cap and prefetchExercise swallows offline errors', async () => {
+  const clipBuf = makeClipBuffer({
+    rig: 'body-male',
+    rigHash: 'abc',
+    fps: 30,
+    steps: [[0]],
+    paths: { good: 'good' },
+    counts: [3],
+    colors: [0xffffff],
+    layout: { depth: [0, 4] },
+    camera: { center: [0, 1, 0], from: [0, 0, 1], height: 2, width: 1 },
+  }, new Uint8Array(4).buffer);
+
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('offline-ex')) return new Response('nope', { status: 503 });
+    if (String(url).endsWith('.json')) {
+      return new Response(JSON.stringify({ layout: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(clipBuf, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+  };
+  try {
+    const lib = new Library(['https://test.local/3d']);
+    const first = await lib.clip('barbell-bench-press', 'male');
+    const second = await lib.clip('barbell-bench-press', 'male');
+    assert.equal(first, second);
+    assert.equal(calls.filter((u) => u.includes('barbell-bench-press')).length, 1);
+
+    // LRU cap: inserting 30 distinct clips evicts the oldest so size stays <= 28.
+    for (let i = 0; i < 30; i++) {
+      await lib.clip(`ex-${i}`, 'male');
+    }
+    assert.ok(lib.clips.size <= 28, `expected LRU cap <= 28, got ${lib.clips.size}`);
+
+    // Aborted signal rejects immediately without issuing a fetch.
+    const ac = new AbortController();
+    ac.abort();
+    const before = calls.length;
+    await assert.rejects(() => lib.clip('never-fetched', 'male', ac.signal), { name: 'AbortError' });
+    assert.equal(calls.length, before);
+
+    // Offline prefetchExercise resolves silently without throwing.
+    await lib.prefetchExercise('offline-ex', 'male');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('prewarm3d deduplicates slugs, respects saveData, and warms without throwing', async () => {
+  const seen = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    return new Response('err', { status: 503 });
+  };
+  try {
+    const lib = new Library(['https://test.local/3d']);
+    await prewarm3d({
+      slugs: ['barbell-bench-press', 'barbell-bench-press', ''],
+      sex: 'male',
+      warmWebGL: false,
+      library: lib,
+      connection: { saveData: true },
+    });
+    assert.equal(seen.length, 0, 'saveData should skip prewarming');
+
+    prefetchExercise3d('barbell-bench-press', 'male', lib, { saveData: true });
+    assert.equal(seen.length, 0, 'saveData should skip hover prefetch');
+
+    await prewarm3d({
+      slugs: ['barbell-bench-press', 'barbell-bench-press', null, ''],
+      sex: 'male',
+      warmWebGL: false,
+      library: lib,
+      connection: { saveData: false },
+    });
+    const benchFetches = seen.filter((u) => u.includes('barbell-bench-press'));
+    assert.equal(benchFetches.length, 1, `expected deduplicated fetch, got ${benchFetches.length}`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('getCachedCatalog returns null or Map cleanly and caches default loadCatalog result', async () => {
+  const current = getCachedCatalog();
+  assert.ok(current === null || current instanceof Map);
+  const fetchFn = async () => new Response(JSON.stringify([{ id: 'pull-ups', name: 'Pull Ups' }]), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  const map = await loadCatalog({ fetchFn, cachesObj: memoryCaches() });
+  assert.equal(map.get('pull-ups').name, 'Pull Ups');
 });

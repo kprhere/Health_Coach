@@ -103,6 +103,18 @@ test('activating v2 deletes the v1 cache', async () => {
   assert.deepEqual(await h.caches.keys(), []);
 });
 
+test('activating v2 preserves the 3D exercise cache across deploys', async () => {
+  const h = harness({ network: () => js() });
+  await h.caches.open('recomp-os-v1');
+  await h.caches.open('recomp-os-v2');
+  await h.caches.open('recomp-os-3d-v1');
+  let done = null;
+  h.handlers.activate({ waitUntil: (p) => { done = p; } });
+  await done;
+  const remaining = (await h.caches.keys()).sort();
+  assert.deepEqual(remaining, ['recomp-os-3d-v1', 'recomp-os-v2']);
+});
+
 // The page starts reading a response as soon as it gets it, and a response that
 // is being read cannot be copied. Copying it only after the cache had opened
 // failed silently, so no script was ever saved and the app did not start offline.

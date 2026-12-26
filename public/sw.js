@@ -9,6 +9,7 @@
 //  - an HTML response is never cached or served for anything but a page;
 //  - the cache name changed, so activating v2 deletes anything v1 stored.
 const CACHE_NAME = 'recomp-os-v2';
+const KEEP_CACHES = new Set([CACHE_NAME, 'recomp-os-3d-v1']);
 const APP_SHELL = ['./', './manifest.json', './icon.svg', './chunk-reload.js'];
 
 const isHtml = (response) => (response.headers.get('content-type') || '').includes('text/html');
@@ -28,7 +29,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((names) => Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))))
+      .then((names) => Promise.all(names.filter((name) => !KEEP_CACHES.has(name)).map((name) => caches.delete(name))))
       .then(() => self.clients.claim()),
   );
 });
