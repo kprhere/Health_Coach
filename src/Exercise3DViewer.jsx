@@ -1,6 +1,8 @@
 // ============================================================
 // Exercise3DViewer.jsx - interactive TalktoFit 3D exercise player
-// Lazy-loads Three.js + exercise3dPlayer only when opened.
+// Lazy-loads Three.js + exercise3dPlayer only when opened (or prewarmed on idle).
+// In production, reuses a persistent warm WebGL stage via acquireSharedPlayer
+// so opening/switching exercises is near-instant with zero shader recompiles.
 // Renders no <ul>/<li> or <a> so ExerciseGuide sheet invariants stay intact.
 // ============================================================
 import React, { useEffect, useRef, useState } from 'react';
@@ -12,7 +14,9 @@ function canRenderWebGL() {
   if (cachedWebGL !== null) return cachedWebGL;
   try {
     const canvas = document.createElement('canvas');
-    cachedWebGL = Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    cachedWebGL = Boolean(gl);
+    gl?.getExtension?.('WEBGL_lose_context')?.loseContext();
   } catch {
     cachedWebGL = false;
   }
@@ -23,7 +27,11 @@ const SPEEDS = [0.25, 0.5, 1, 2];
 
 export function Exercise3DViewer({ slug, defaultSex = 'male', loadPlayer }) {
   const supported = Boolean(loadPlayer) || canRenderWebGL();
+  const isMocked = Boolean(loadPlayer);
   const canvasRef = useRef(null);
+  const hostRef = useRef(null);
+  const handleRef = useRef(null);
+  const releaseRef = useRef(null);
   const playerRef = useRef(null);
   const catalogRef = useRef(null);
   const [sex, setSex] = useState(defaultSex === 'female' ? 'female' : 'male');
@@ -34,6 +42,7 @@ export function Exercise3DViewer({ slug, defaultSex = 'male', loadPlayer }) {
   const [mistake, setMistake] = useState(null);
   const [wrong, setWrong] = useState(false);
   const [status, setStatus] = useState('loading');
+  const [showSpinner, setShowSpinner] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const playingRef = useRef(playing);
   const speedRef = useRef(speed);
@@ -41,8 +50,28 @@ export function Exercise3DViewer({ slug, defaultSex = 'male', loadPlayer }) {
   speedRef.current = speed;
 
   useEffect(() => {
+    if (status !== 'loading') {
+      setShowSpinner(false);
+      return undefined;
+    }
+    const id = setTimeout(() => setShowSpinner(true), 120);
+    return () => clearTimeout(id);
+  }, [status]);
+
+  useEffect(() => {
     if (!supported) return undefined;
     let active = true;
+
+    const onMuscle = (hit) => {
+      setMistake(null);
+      setWrong(false);
+      playerRef.current?.compare(null, false);
+      setMuscle((cur) => {
+        const next = hit === cur ? 0 : hit;
+        playerRef.current?.select(next);
+        return next;
+      });
+    };
 
     async function load() {
       setStatus('loading');
@@ -51,39 +80,71 @@ export function Exercise3DViewer({ slug, defaultSex = 'male', loadPlayer }) {
         const mod = await loader();
         if (!active) return;
 
-        if (!playerRef.current && canvasRef.current) {
-          playerRef.current = new mod.ExercisePlayer(canvasRef.current, {
-            onMuscle: (hit) => {
-              setMistake(null);
-              setWrong(false);
-              playerRef.current?.compare(null, false);
-              setMuscle((cur) => {
-                const next = hit === cur ? 0 : hit;
-                playerRef.current?.select(next);
-                return next;
-              });
-            },
-          });
-          playerRef.current.speed = speedRef.current;
+        if (!playerRef.current || playerRef.current.disposed) {
+          if (playerRef.current?.disposed) {
+            handleRef.current = null;
+            releaseRef.current = null;
+            playerRef.current = null;
+          }
+          if (!isMocked && mod.acquireSharedPlayer && hostRef.current) {
+            const handle = mod.acquireSharedPlayer(hostRef.current, { onMuscle });
+            handleRef.current = handle;
+            releaseRef.current = mod.releaseSharedPlayer ?? null;
+            playerRef.current = handle.player;
+          } else if (canvasRef.current) {
+            playerRef.current = new mod.ExercisePlayer(canvasRef.current, { onMuscle });
+          }
+          if (playerRef.current) playerRef.current.speed = speedRef.current;
         }
 
-        if (!catalogRef.current) {
-          catalogRef.current = await mod.loadCatalog();
-          if (!active) return;
-        }
+        const cachedCat = !isMocked && mod.getCachedCatalog ? mod.getCachedCatalog() : null;
+        if (cachedCat) catalogRef.current = cachedCat;
 
-        const item = catalogRef.current.get(slug);
-        if (!item) {
-          setStatus('error');
+        if (isMocked) {
+          if (!catalogRef.current) {
+            catalogRef.current = await mod.loadCatalog();
+            if (!active) return;
+          }
+          const item = catalogRef.current.get(slug);
+          if (!item) {
+            setStatus('error');
+            return;
+          }
+          setEntry(item);
+          setMuscle(0);
+          setMistake(null);
+          setWrong(false);
+
+          const shares = (item.muscles || []).map((m) => m.share);
+          const loaded = await playerRef.current.load(slug, sex, shares);
+          if (!active || loaded === false) return;
+          if (playingRef.current) playerRef.current.play();
+          else playerRef.current.pause();
+          setStatus('ready');
           return;
         }
-        setEntry(item);
+
+        // Production path: never block scene load on catalog.json.
         setMuscle(0);
         setMistake(null);
         setWrong(false);
+        const immediateItem = catalogRef.current?.get(slug) ?? null;
+        let sharesArg;
+        if (immediateItem) {
+          setEntry(immediateItem);
+          sharesArg = (immediateItem.muscles || []).map((m) => m.share);
+        } else {
+          const catPromise = mod.loadCatalog();
+          catPromise.then((cat) => {
+            if (!active) return;
+            catalogRef.current = cat;
+            const found = cat.get(slug) ?? null;
+            if (found) setEntry(found);
+          }).catch(() => {});
+          sharesArg = catPromise.then((cat) => (cat.get(slug)?.muscles || []).map((m) => m.share)).catch(() => null);
+        }
 
-        const shares = (item.muscles || []).map((m) => m.share);
-        const loaded = await playerRef.current.load(slug, sex, shares);
+        const loaded = await playerRef.current.load(slug, sex, sharesArg);
         if (!active || loaded === false) return;
         if (playingRef.current) playerRef.current.play();
         else playerRef.current.pause();
@@ -98,9 +159,23 @@ export function Exercise3DViewer({ slug, defaultSex = 'male', loadPlayer }) {
     return () => {
       active = false;
     };
-  }, [slug, sex, attempt, supported, loadPlayer]);
+  }, [slug, sex, attempt, supported, loadPlayer, isMocked]);
 
   useEffect(() => () => {
+    if (handleRef.current) {
+      const handle = handleRef.current;
+      const release = releaseRef.current;
+      handleRef.current = null;
+      releaseRef.current = null;
+      playerRef.current = null;
+      if (release) {
+        release(handle);
+        return;
+      }
+      handle.player?.dispose();
+      handle.canvas?.remove();
+      return;
+    }
     playerRef.current?.dispose();
     playerRef.current = null;
   }, []);
@@ -145,13 +220,17 @@ export function Exercise3DViewer({ slug, defaultSex = 'male', loadPlayer }) {
   return (
     <div className="guide-3d">
       <div className="guide-3d-stage">
-        <canvas
-          ref={canvasRef}
-          className="guide-3d-canvas"
-          aria-label="Interactive 3D exercise demonstration. Drag to rotate, pinch or scroll to zoom."
-        />
+        {isMocked ? (
+          <canvas
+            ref={canvasRef}
+            className="guide-3d-canvas"
+            aria-label="Interactive 3D exercise demonstration. Drag to rotate, pinch or scroll to zoom."
+          />
+        ) : (
+          <div ref={hostRef} className="guide-3d-host" />
+        )}
         {status === 'ready' ? <span className="guide-3d-hint">Drag to turn · tap muscle</span> : null}
-        {status === 'loading' ? <div className="guide-3d-overlay" role="status">Loading 3D demo…</div> : null}
+        {status === 'loading' && showSpinner ? <div className="guide-3d-overlay" role="status">Loading 3D demo…</div> : null}
         {status === 'error' ? (
           <div className="guide-3d-overlay" role="status">
             <span>3D demo needs internet the first time you open this exercise. Written steps below work offline.</span>

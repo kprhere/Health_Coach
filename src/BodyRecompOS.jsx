@@ -41,6 +41,7 @@ import {
   TargetsFromScan, MealCard, HeroGauge, RecompSignalCard,
 } from './components.jsx';
 import { ExerciseGuide } from './ExerciseGuide.jsx';
+import { demo3dFor } from './howTo.js';
 import { BlockLogger, AddExercisePicker, makeUnplannedEntry } from './loggers.jsx';
 import { generateDemoData } from './demo.js';
 import {
@@ -147,7 +148,7 @@ function DayNutritionMode({ date, ctx }) {
   );
 }
 
-function ActivityRows({ items, icon }) {
+function ActivityRows({ items, icon, state }) {
   const I = icon;
   if (!items || items.length === 0) return null;
   return (
@@ -159,7 +160,7 @@ function ActivityRows({ items, icon }) {
             <div className="row-title">{a.name}</div>
             <div className="row-sub">{a.detail}</div>
           </div>
-          <ExerciseGuide name={a.name} />
+          <ExerciseGuide name={a.name} state={state} />
         </div>
       ))}
     </div>
@@ -400,8 +401,8 @@ function HomeTab({ ctx }) {
                 <div className="row-main"><div className="row-title">{b.name}</div></div>
               </div>
             )) : <div className="row"><div className="row-main"><div className="row-title muted">Recovery day, no lifting</div></div></div>}
-            <ActivityRows items={plan.sport} icon={Activity} />
-            <ActivityRows items={plan.conditioning} icon={Waves} />
+            <ActivityRows items={plan.sport} icon={Activity} state={s} />
+            <ActivityRows items={plan.conditioning} icon={Waves} state={s} />
             <div className="btn-row" style={{ marginTop: 12 }}>
               <button className="btn primary sm" onClick={() => ctx.goto('train')}>Open Train</button>
               <button className="btn ghost sm" onClick={() => ctx.goto('plan')}>See week</button>
@@ -602,10 +603,10 @@ function PlanTab({ ctx }) {
             </Card>
           ) : null}
 
-          <ActivityRows items={plan.mobility} icon={Activity} />
+          <ActivityRows items={plan.mobility} icon={Activity} state={s} />
           {plan.mobility.length ? null : null}
           {(plan.conditioning.length || plan.sport.length) ? (
-            <Card><ActivityRows items={plan.conditioning} icon={Waves} /><ActivityRows items={plan.sport} icon={Activity} /></Card>
+            <Card><ActivityRows items={plan.conditioning} icon={Waves} state={s} /><ActivityRows items={plan.sport} icon={Activity} state={s} /></Card>
           ) : null}
         </div>
 
@@ -911,9 +912,9 @@ export function TrainTab({ ctx }) {
             <>
               <SectionTitle>Conditioning · mobility · sport</SectionTitle>
               <Card>
-                <ActivityRows items={plan.conditioning} icon={Waves} />
-                <ActivityRows items={plan.mobility} icon={Activity} />
-                <ActivityRows items={plan.sport} icon={Activity} />
+                <ActivityRows items={plan.conditioning} icon={Waves} state={s} />
+                <ActivityRows items={plan.mobility} icon={Activity} state={s} />
+                <ActivityRows items={plan.sport} icon={Activity} state={s} />
                 <div style={{ marginTop: 10 }}><ActivityToggles date={date} ctx={ctx} /></div>
               </Card>
             </>
@@ -2417,6 +2418,40 @@ export default function BodyRecompOS() {
     saveState(state);
   }, [state]);
   useEffect(() => { window.scrollTo(0, 0); }, [tab]);
+
+  // Silently prewarm today's scheduled 3D demos on idle so the first "How to"
+  // tap opens instantaneously (~10–50 ms instead of 3–4 s).
+  useEffect(() => {
+    const today = todayKey();
+    const plan = resolveWorkout(today, state);
+    const sessionEntries = state.workoutSessions?.[today]?.entries || {};
+    const names = [
+      ...(plan.blocks || []).flatMap((b) => (b.exercises || []).map((x) => x.name)),
+      ...Object.values(sessionEntries).flatMap((e) => [
+        e?.replacedWith,
+        ...(e?.rounds || []).flatMap((r) => Object.values(r?.byExercise || {}).map((c) => c?.replacedWith)),
+      ]),
+      ...['mobility', 'conditioning', 'sport'].flatMap((k) => (plan[k] || []).map((x) => x.name)),
+    ];
+    const slugs = [...new Set(names.map((n) => (n ? demo3dFor(n) : null)).filter(Boolean))];
+    if (!slugs.length) return undefined;
+    const sex = state?.profile?.gender?.toLowerCase() === 'female' ? 'female' : 'male';
+
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      void import('./exercise3dPlayer.js')
+        .then((m) => { if (!cancelled) return m.prewarm3d({ slugs, sex }); })
+        .catch(() => {});
+    };
+    const ric = typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function';
+    const handle = ric ? window.requestIdleCallback(run, { timeout: 2000 }) : setTimeout(run, 900);
+    return () => {
+      cancelled = true;
+      if (ric && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(handle);
+      else clearTimeout(handle);
+    };
+  }, [state.profile?.gender, state.program, state.workoutSwaps, state.workoutShifts, state.saturdayMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Apple Health sync: a Shortcut opens #health?steps=..&sleep=.. etc.
   // Read them on initial launch and on later hash changes. iOS may reuse an

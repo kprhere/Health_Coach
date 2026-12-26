@@ -79,6 +79,9 @@ export async function fetch3d(subpath, {
 }
 
 let catalogPromise = null;
+let cachedCatalog = null;
+
+export const getCachedCatalog = () => cachedCatalog;
 
 export function loadCatalog(opts) {
   const useMemo = !opts;
@@ -97,6 +100,7 @@ export function loadCatalog(opts) {
           fps: entry.fps ?? base?.fps,
         });
       }
+      if (useMemo) cachedCatalog = map;
       return map;
     });
   if (useMemo) {
@@ -143,15 +147,58 @@ export function readClip(bytes) {
   return new Asset(header, bytes, start);
 }
 
+const CLIP_LRU_MAX = 28;
+
+function makeAbortError() {
+  if (typeof DOMException === 'function') return new DOMException('Aborted', 'AbortError');
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function awaitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => { signal.removeEventListener('abort', onAbort); resolve(val); },
+      (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
 export class Library {
   constructor(bases = DATA_BASES) {
     this.bases = Array.isArray(bases) ? bases : [bases];
     this.shared = new Map();
+    this.clips = new Map();
+    this.skinImages = new Map();
   }
 
-  async clip(id, sex, signal) {
-    const res = await fetch3d(`clips/${id}-${sex}.bin`, { signal, bases: this.bases });
-    return readClip(await res.arrayBuffer());
+  clip(id, sex, signal) {
+    if (signal?.aborted) return Promise.reject(makeAbortError());
+    const key = `${id}:${sex}`;
+    let p = this.clips.get(key);
+    if (p) {
+      // Refresh LRU recency.
+      this.clips.delete(key);
+      this.clips.set(key, p);
+    } else {
+      while (this.clips.size >= CLIP_LRU_MAX) {
+        const oldest = this.clips.keys().next().value;
+        this.clips.delete(oldest);
+      }
+      // Do not pass transient caller signal into the shared cache promise so
+      // prefetches and cancelled taps still populate RAM cleanly.
+      p = fetch3d(`clips/${id}-${sex}.bin`, { bases: this.bases })
+        .then((res) => res.arrayBuffer())
+        .then((buf) => readClip(buf));
+      p.catch(() => { if (this.clips.get(key) === p) this.clips.delete(key); });
+      this.clips.set(key, p);
+    }
+    return awaitWithSignal(p, signal);
   }
 
   rig(name) {
@@ -165,6 +212,53 @@ export class Library {
   async skinBlob(sex) {
     const res = await fetch3d(`skins/${sex}.jpg`, { bases: this.bases });
     return res.blob();
+  }
+
+  skinImage(sex) {
+    let imgPromise = this.skinImages.get(sex);
+    if (!imgPromise) {
+      imgPromise = this.skinBlob(sex).then(async (blob) => {
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          const img = new Image();
+          img.decoding = 'async';
+          img.src = blobUrl;
+          if (typeof img.decode === 'function') await img.decode();
+          else {
+            await new Promise((resolve, reject) => {
+              img.onload = resolve;
+              img.onerror = () => reject(new Error(`Failed to decode ${sex} skin texture`));
+            });
+          }
+          return img;
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      });
+      imgPromise.catch(() => { if (this.skinImages.get(sex) === imgPromise) this.skinImages.delete(sex); });
+      this.skinImages.set(sex, imgPromise);
+    }
+    return imgPromise;
+  }
+
+  async prefetchExercise(id, sex = 'male') {
+    try {
+      const custom = Object.hasOwn(CUSTOM_EXERCISES, id) ? CUSTOM_EXERCISES[id] : null;
+      const clip = await this.clip(custom ? custom.baseId : id, sex);
+      const { rig, prop, stationary, pieces = [], rigid = [] } = clip.header;
+      const loadProp = prop && !custom?.skipProp;
+      const loadStationary = stationary && !custom?.skipStationary;
+      const loadPieces = custom?.skipPieces ? [] : pieces;
+      const loadRigid = custom?.skipPieces ? [] : rigid;
+      await Promise.all([
+        this.rig(rig).catch(() => {}),
+        loadProp ? this.equipment(prop).catch(() => {}) : null,
+        loadStationary ? this.equipment(stationary).catch(() => {}) : null,
+        ...[...loadPieces.map(([name]) => name), ...loadRigid].map((name) => this.equipment(name).catch(() => {})),
+      ]);
+    } catch {
+      // Best-effort prefetch; offline failures are handled when the sheet opens.
+    }
   }
 
   pair(folder, name) {
@@ -181,6 +275,8 @@ export class Library {
     return asset;
   }
 }
+
+export const defaultLibrary = new Library(DATA_BASES);
 
 // ---- muscle & mistake vertex painting ----
 export function paintMuscles(skin, opacity, selected = 0) {
@@ -555,7 +651,7 @@ export class ExercisePlayer {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
     this.options = options;
-    this.library = new Library(options.bases ?? DATA_BASES);
+    this.library = options.library ?? (options.bases ? new Library(options.bases) : defaultLibrary);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(2, globalThis.devicePixelRatio || 1));
     this.scene = new THREE.Scene();
@@ -568,6 +664,9 @@ export class ExercisePlayer {
     };
     this.accent = new THREE.Color();
     this.skins = new Map();
+    this._skinMat = null;
+    this.currentKey = null;
+    this.disposed = false;
     this.loaded = null;
     this.request = null;
     this.raf = 0;
@@ -619,7 +718,49 @@ export class ExercisePlayer {
   async load(id, sex, opacity = []) {
     this.request?.abort();
     const request = (this.request = new AbortController());
+    const key = `${id}:${sex}`;
+    const isPromiseOpacity = opacity && typeof opacity.then === 'function';
+    const initialOpacity = Array.isArray(opacity) ? opacity : [];
+
+    // Fast path: reopening the same already-loaded exercise/sex resets in < 2 ms.
+    if (this.loaded && this.currentKey === key) {
+      this.clock = 0;
+      this.last = 0;
+      this.weights = { good: 1 };
+      this.change = null;
+      this.move = null;
+      this.mistake = null;
+      this.wrong = false;
+      this.muscle = 0;
+      this.opacity = initialOpacity.map((o) => 0.8 * o);
+      this.resize();
+      this.controls.autoRotate = !still();
+      this.look(this.home);
+      this.draw();
+      this.repaint();
+      this.wake();
+      if (isPromiseOpacity) {
+        Promise.resolve(opacity).then((arr) => {
+          if (!request.signal.aborted && this.currentKey === key && Array.isArray(arr)) this.setOpacity(arr);
+        }).catch(() => {});
+      }
+      return true;
+    }
+
+    // Switching to a different exercise/sex on a reused pooled canvas: clear the
+    // previous scene immediately so it never flashes while loading or remains
+    // visible behind an offline error overlay.
+    if (this.loaded) {
+      this.clear();
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    // Prevent unhandled rejections if a promise opacity fails before the post-load attach.
+    if (isPromiseOpacity) opacity.catch(() => {});
+
     const custom = Object.hasOwn(CUSTOM_EXERCISES, id) ? CUSTOM_EXERCISES[id] : null;
+    // Start skin texture fetch/decode in parallel with clip fetch.
+    const texturePromise = this.texture(sex);
     const clip = await this.library.clip(custom ? custom.baseId : id, sex, request.signal);
     const { rig, prop, stationary, pieces = [], rigid = [] } = clip.header;
     const loadProp = prop && !custom?.skipProp;
@@ -630,7 +771,7 @@ export class ExercisePlayer {
       this.library.rig(rig),
       loadProp ? this.library.equipment(prop) : null,
       loadStationary ? this.library.equipment(stationary) : null,
-      this.texture(sex),
+      texturePromise,
       ...[...loadPieces.map(([name]) => name), ...loadRigid].map((name) => this.library.equipment(name)),
     ]);
     if (request.signal.aborted) return false;
@@ -679,6 +820,7 @@ export class ExercisePlayer {
     if (clip.header.shadows && !clip.header.water && !custom?.skipShadows) group.add(floor(clip.header.shadows));
     this.scene.add(group);
     this.loaded = { skin, group, body, props, parts, rigid: turning, customRig };
+    this.currentKey = key;
 
     this.clock = 0;
     this.last = 0;
@@ -688,7 +830,7 @@ export class ExercisePlayer {
     this.mistake = null;
     this.wrong = false;
     this.muscle = 0;
-    this.opacity = opacity.map((o) => 0.8 * o);
+    this.opacity = initialOpacity.map((o) => 0.8 * o);
     this.resize();
     this.home = this.view(customRig?.camera ?? clip.header.camera);
     this.controls.autoRotate = !still();
@@ -696,7 +838,18 @@ export class ExercisePlayer {
     this.draw();
     this.repaint();
     this.wake();
+    if (isPromiseOpacity) {
+      Promise.resolve(opacity).then((arr) => {
+        if (!request.signal.aborted && this.currentKey === key && Array.isArray(arr)) this.setOpacity(arr);
+      }).catch(() => {});
+    }
     return true;
+  }
+
+  setOpacity(opacity = []) {
+    this.opacity = opacity.map((o) => 0.8 * o);
+    this.repaint();
+    this.wake();
   }
 
   play() { this.running = true; this.wake(); }
@@ -747,6 +900,7 @@ export class ExercisePlayer {
   }
 
   dispose() {
+    this.disposed = true;
     this.request?.abort();
     cancelAnimationFrame(this.raf);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -754,6 +908,8 @@ export class ExercisePlayer {
     this.size?.disconnect();
     this.controls.dispose();
     this.clear();
+    this._skinMat?.dispose();
+    this._skinMat = null;
     for (const skin of this.skins.values()) void skin.then((t) => t.dispose()).catch(() => {});
     this.skins.clear();
     this.renderer.dispose();
@@ -766,28 +922,25 @@ export class ExercisePlayer {
       if (!(object instanceof THREE.Mesh)) return;
       object.geometry.dispose();
       for (const material of [object.material].flat()) {
+        if (material === this._skinMat) continue;
         if (material instanceof THREE.MeshBasicMaterial) material.map?.dispose();
         material.dispose();
       }
     });
     this.loaded = null;
+    this.currentKey = null;
   }
 
   texture(sex) {
     let skin = this.skins.get(sex);
     if (!skin) {
-      skin = this.library.skinBlob(sex).then(async (blob) => {
-        const blobUrl = URL.createObjectURL(blob);
-        try {
-          const texture = await new THREE.TextureLoader().loadAsync(blobUrl);
-          texture.colorSpace = THREE.SRGBColorSpace;
-          texture.flipY = false;
-          texture.needsUpdate = true;
-          texture.anisotropy = 4;
-          return texture;
-        } finally {
-          URL.revokeObjectURL(blobUrl);
-        }
+      skin = this.library.skinImage(sex).then((img) => {
+        const texture = new THREE.Texture(img);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.flipY = false;
+        texture.needsUpdate = true;
+        texture.anisotropy = 4;
+        return texture;
       });
       skin.catch(() => this.skins.delete(sex));
       this.skins.set(sex, skin);
@@ -796,6 +949,11 @@ export class ExercisePlayer {
   }
 
   skinMaterial(map) {
+    if (this._skinMat) {
+      this._skinMat.map = map;
+      this._skinMat.needsUpdate = true;
+      return this._skinMat;
+    }
     const material = new THREE.MeshStandardMaterial({ map, color: 0xcad5e1, roughness: 0.6, side: THREE.DoubleSide });
     material.onBeforeCompile = (shader) => {
       for (const [name, uniform] of Object.entries(this.paint)) shader.uniforms[`paint_${name}`] = uniform;
@@ -814,6 +972,7 @@ export class ExercisePlayer {
           diffuseColor.rgb = mix(diffuseColor.rgb, paint_tint, paint_most * mark);`,
         );
     };
+    this._skinMat = material;
     return material;
   }
 
@@ -981,6 +1140,161 @@ export class ExercisePlayer {
     });
     this.options.onMuscle(muscle);
   }
+}
+
+// ---- persistent warm WebGL stage + prefetch / prewarm ----
+let sharedStage = null;
+const warmedKeys = new Set();
+
+function makeCanvas(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.className = 'guide-3d-canvas';
+  canvas.setAttribute('aria-label', 'Interactive 3D exercise demonstration. Drag to rotate, pinch or scroll to zoom.');
+  if (width && height) {
+    canvas.width = width;
+    canvas.height = height;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  }
+  canvas.addEventListener('webglcontextlost', () => {
+    if (sharedStage?.canvas === canvas) {
+      try { sharedStage.player.dispose(); } catch {}
+      canvas.remove();
+      sharedStage = null;
+    }
+  });
+  return canvas;
+}
+
+export function acquireSharedPlayer(hostEl, options = {}) {
+  if (sharedStage && !sharedStage.inUse) {
+    sharedStage.inUse = true;
+    sharedStage.player.options.onMuscle = options.onMuscle ?? null;
+    sharedStage.canvas.style.width = '';
+    sharedStage.canvas.style.height = '';
+    hostEl.appendChild(sharedStage.canvas);
+    sharedStage.player.resize();
+    return { player: sharedStage.player, canvas: sharedStage.canvas, pooled: true };
+  }
+  if (!sharedStage) {
+    const canvas = makeCanvas();
+    hostEl.appendChild(canvas);
+    const player = new ExercisePlayer(canvas, options);
+    sharedStage = { canvas, player, inUse: true };
+    return { player, canvas, pooled: true };
+  }
+  // Concurrent viewer fallback: allocate dedicated non-pooled stage.
+  const canvas = makeCanvas();
+  hostEl.appendChild(canvas);
+  const player = new ExercisePlayer(canvas, options);
+  return { player, canvas, pooled: false };
+}
+
+export function releaseSharedPlayer(handle) {
+  if (!handle) return;
+  if (!handle.pooled) {
+    handle.player.dispose();
+    handle.canvas.remove();
+    return;
+  }
+  const { player, canvas } = handle;
+  player.running = false;
+  player.change = null;
+  player.move = null;
+  if (player.raf) {
+    cancelAnimationFrame(player.raf);
+    player.raf = 0;
+  }
+  player.last = 0;
+  player.request?.abort();
+  player.options.onMuscle = null;
+  canvas.remove();
+  if (sharedStage?.player === player) sharedStage.inUse = false;
+}
+
+export function prefetchExercise3d(
+  slug,
+  sex = 'male',
+  library = defaultLibrary,
+  connection = globalThis.navigator?.connection,
+) {
+  if (!slug) return;
+  if (connection?.saveData || globalThis.navigator?.onLine === false) return;
+  loadCatalog().catch(() => {});
+  if (typeof Image === 'function') library.skinImage(sex).catch(() => {});
+  void library.prefetchExercise(slug, sex);
+}
+
+export async function prewarm3d({
+  slugs = [],
+  sex = 'male',
+  warmWebGL = true,
+  library = defaultLibrary,
+  connection = globalThis.navigator?.connection,
+} = {}) {
+  if (connection?.saveData) return;
+  if (globalThis.navigator?.onLine === false) return;
+
+  const isDefault = library === defaultLibrary;
+  const unique = [];
+  const seen = new Set();
+  for (const slug of slugs) {
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    const key = `${slug}:${sex}`;
+    if (isDefault && warmedKeys.has(key)) continue;
+    if (isDefault) warmedKeys.add(key);
+    unique.push(slug);
+  }
+  if (!unique.length) return;
+
+  const catalogTask = loadCatalog().catch(() => null);
+  const skinTask = typeof Image === 'function' ? library.skinImage(sex).catch(() => null) : Promise.resolve(null);
+  library.rig(`body-grip-${sex}`).catch(() => {});
+
+  // Prefetch clips + rigs + equipment with bounded concurrency of 2.
+  let nextIdx = 0;
+  const firstTask = library.prefetchExercise(unique[0], sex);
+  nextIdx = 1;
+  const worker = async () => {
+    while (nextIdx < unique.length) {
+      const i = nextIdx++;
+      await library.prefetchExercise(unique[i], sex);
+    }
+  };
+  const workers = Promise.all([firstTask, worker(), worker()]);
+
+  if (warmWebGL && !sharedStage && typeof document !== 'undefined') {
+    try {
+      await Promise.all([firstTask, skinTask]);
+      const testCanvas = document.createElement('canvas');
+      const probeGL = testCanvas.getContext('webgl2') || testCanvas.getContext('webgl');
+      const hasGL = Boolean(probeGL);
+      probeGL?.getExtension?.('WEBGL_lose_context')?.loseContext();
+      if (hasGL && !sharedStage) {
+        const canvas = makeCanvas(360, 280);
+        const player = new ExercisePlayer(canvas, { library });
+        sharedStage = { canvas, player, inUse: false };
+        const cat = await catalogTask;
+        const shares = (cat?.get(unique[0])?.muscles || []).map((m) => m.share);
+        if (sharedStage?.player === player && !sharedStage.inUse && !player.disposed) {
+          const loaded = await player.load(unique[0], sex, shares);
+          if (loaded && sharedStage?.player === player && !sharedStage.inUse && !player.disposed) {
+            player.running = false;
+            if (player.raf) {
+              cancelAnimationFrame(player.raf);
+              player.raf = 0;
+            }
+            player.last = 0;
+            player.renderer.render(player.scene, player.camera);
+          }
+        }
+      }
+    } catch {
+      // Ignore WebGL warm errors (e.g. restricted browsers/headless).
+    }
+  }
+  await workers;
 }
 
 function equipment(asset) {

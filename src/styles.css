@@ -567,6 +567,7 @@ table.data td:first-child, table.data th:first-child { text-align: left; color: 
   overflow: hidden;
   touch-action: none;
 }
+.guide-3d-host { width: 100%; height: 100%; }
 .guide-3d-canvas { display: block; width: 100%; height: 100%; cursor: grab; }
 .guide-3d-canvas:active { cursor: grabbing; }
 .guide-3d-hint {
