@@ -488,3 +488,240 @@ test('getCachedCatalog returns null or Map cleanly and caches default loadCatalo
   const map = await loadCatalog({ fetchFn, cachesObj: memoryCaches() });
   assert.equal(map.get('pull-ups').name, 'Pull Ups');
 });
+
+function makeJointSkinStub(positions = {}, { frames = 60, onPose = null } = {}) {
+  const jointNames = [
+    'pelvis', 'chest', 'head',
+    'thighL', 'shinL', 'footL', 'upperL', 'fore0L', 'fore1L', 'fore2L', 'gripL',
+    'thighR', 'shinR', 'footR', 'upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR',
+  ];
+  const now = new Float64Array(jointNames.length * 12);
+  const reset = () => {
+    now.fill(0);
+    for (let i = 0; i < jointNames.length; i++) {
+      const k = i * 12;
+      now[k] = 1; now[k + 5] = 1; now[k + 10] = 1;
+      const p = positions[jointNames[i]];
+      if (p) {
+        now[k + 3] = p[0];
+        now[k + 7] = p[1];
+        now[k + 11] = p[2];
+      }
+    }
+  };
+  reset();
+  const idx = (name) => jointNames.indexOf(name);
+  return {
+    joints: jointNames.map((name) => ({ name })),
+    propJoints: [idx('gripL'), idx('gripR')],
+    spans: new Uint8Array(0),
+    bones: new Uint8Array(0),
+    bind: new Float32Array(0),
+    points: new Float32Array(0),
+    now,
+    frames,
+    pose(frame, _weights, skipBend) {
+      reset();
+      if (onPose) onPose(this, frame);
+      if (!skipBend) { this.bend(); this.shade(); }
+    },
+    bend() {},
+    shade() {},
+    hold(joint, pos, quat) {
+      const k = 12 * joint;
+      pos.set(now[k + 3], now[k + 7], now[k + 11]);
+      quat.set(0, 0, 0, 1);
+    },
+    pos(name) {
+      const k = 12 * idx(name);
+      return [now[k + 3], now[k + 7], now[k + 11]];
+    },
+  };
+}
+
+test('toe-touches keeps pelvis and legs locked while hands reach higher and forward at peak', () => {
+  const skin = makeJointSkinStub({
+    pelvis: [0, 0.16, 0.15],
+    chest: [0, 0.16, -0.10],
+    head: [0, 0.16, -0.45],
+    thighL: [-0.08, 0.16, 0.25],
+    shinL: [-0.08, 0.16, 0.60],
+    footL: [-0.08, 0.16, 0.95],
+    thighR: [0.08, 0.16, 0.25],
+    shinR: [0.08, 0.16, 0.60],
+    footR: [0.08, 0.16, 0.95],
+    upperL: [-0.18, 0.17, -0.32],
+    gripL: [-0.18, 0.17, -0.90],
+    upperR: [0.18, 0.17, -0.32],
+    gripR: [0.18, 0.17, -0.90],
+  });
+  const rig = CUSTOM_EXERCISES['toe-touches'].buildRig(skin, 'male');
+
+  rig.pose(skin, 0, { good: 1 });
+  const pelvis0 = skin.pos('pelvis');
+  const footL0 = skin.pos('footL');
+  const gripL0 = skin.pos('gripL');
+
+  rig.pose(skin, 30, { good: 1 });
+  const pelvisPeak = skin.pos('pelvis');
+  const footLPeak = skin.pos('footL');
+  const gripLPeak = skin.pos('gripL');
+
+  // Pelvis stays fixed (only +0.022 mat lift, zero drift between frames).
+  assert.ok(Math.abs(pelvis0[1] - 0.182) < 1e-6);
+  assert.deepEqual(pelvisPeak, pelvis0);
+  // Legs remain locked stationary & vertical across frames.
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(footLPeak[i] - footL0[i]) < 1e-6, `footL axis ${i} drifted`);
+  }
+  assert.ok(footLPeak[1] > 0.85, `expected vertical foot Y > 0.85, got ${footLPeak[1]}`);
+  // Hands crunch higher and forward toward toes at peak vs rest.
+  assert.ok(gripLPeak[1] > gripL0[1] + 0.10, `expected gripL higher at peak: ${gripLPeak[1]} vs ${gripL0[1]}`);
+  assert.ok(gripLPeak[2] > gripL0[2] + 0.25, `expected gripL forward at peak: ${gripLPeak[2]} vs ${gripL0[2]}`);
+});
+
+test('scissor-kicks spreads legs apart when level and separates vertically at peaks', () => {
+  const skin = makeJointSkinStub({
+    pelvis: [0, 0.18, 0.15],
+    thighL: [-0.075, 0.18, 0.25],
+    shinL: [-0.075, 0.18, 0.60],
+    footL: [-0.075, 0.18, 0.95],
+    thighR: [0.075, 0.18, 0.25],
+    shinR: [0.075, 0.18, 0.60],
+    footR: [0.075, 0.18, 0.95],
+  });
+  const rig = CUSTOM_EXERCISES['scissor-kicks'].buildRig(skin, 'male');
+
+  // At frame = frames / 4 (phase = pi/2), both legs are at equal pitch -> yaw must spread them outward.
+  rig.pose(skin, 15, { good: 1 });
+  const footL15 = skin.pos('footL');
+  const footR15 = skin.pos('footR');
+  assert.ok(Math.abs(footL15[1] - footR15[1]) < 1e-5, 'expected legs level at quarter cycle');
+  assert.ok(footL15[0] < -0.10, `expected left foot spread outward (X < -0.10), got ${footL15[0]}`);
+  assert.ok(footR15[0] > 0.10, `expected right foot spread outward (X > 0.10), got ${footR15[0]}`);
+
+  // At frame = 0 and 30, legs have clear vertical separation.
+  rig.pose(skin, 0, { good: 1 });
+  assert.ok(skin.pos('footL')[1] - skin.pos('footR')[1] > 0.20, 'expected vertical separation at frame 0');
+  rig.pose(skin, 30, { good: 1 });
+  assert.ok(skin.pos('footR')[1] - skin.pos('footL')[1] > 0.20, 'expected vertical separation at frame 30');
+});
+
+test('arsenal-inverted-leg-press sled tracks footMaxY and grab handles move with support posts', () => {
+  const footJointIdx = 5; // footL
+  const skin = makeJointSkinStub({
+    gripL: [-0.28, 0.34, -0.64],
+    gripR: [0.28, 0.34, -0.64],
+  });
+  // Inject two footL vertices: ankle at y=0.90, sole at y=1.20 (after -45deg rot + 0.28 lift we just read after pose).
+  skin.spans = new Uint8Array([1, 1]);
+  skin.bones = new Uint8Array([footJointIdx, footJointIdx]);
+  skin.bind = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1]);
+  skin.points = new Float32Array([0, 0.90, -0.53, 0, 1.20, -0.53]);
+
+  const rig = CUSTOM_EXERCISES['arsenal-inverted-leg-press'].buildRig(skin, 'male');
+  rig.update(skin);
+
+  // Sled is the Group with >= 10 child meshes (plate horns + footplates + bumpers).
+  const sled = rig.group.children.find((c) => c.isGroup && c.children.length >= 6);
+  assert.ok(sled, 'expected sled group');
+  assert.ok(Math.abs(sled.position.y - (1.20 - 0.015)) < 1e-6, `expected sled tracking footMaxY-0.015, got ${sled.position.y}`);
+
+  // Grab handles are the two Groups with 2 children (chrome grip + dark support post) and track grip joints.
+  const handleGroups = rig.group.children.filter((c) => c.isGroup && c.children.length === 2);
+  assert.equal(handleGroups.length, 2, 'expected 2 grouped grab handles with support posts');
+  const kL = 12 * skin.propJoints[0];
+  const kR = 12 * skin.propJoints[1];
+  skin.now[kL + 3] = -0.32; skin.now[kL + 7] = 0.40; skin.now[kL + 11] = -0.58;
+  skin.now[kR + 3] = 0.32; skin.now[kR + 7] = 0.20; skin.now[kR + 11] = -0.58;
+  rig.update(skin);
+  assert.ok(Math.abs(handleGroups[0].position.x - -0.32) < 1e-6);
+  assert.ok(Math.abs(handleGroups[0].position.y - 0.40) < 1e-6);
+  assert.ok(Math.abs(handleGroups[0].position.z - -0.58) < 1e-6);
+  assert.ok(Math.abs(handleGroups[1].position.y - 0.26) < 1e-6, 'expected handle Y clamped >= 0.26');
+});
+
+test('hoist-rotating-crunch raises weight stack when hands crunch upward', () => {
+  let handY = 0.79;
+  const skin = makeJointSkinStub({}, {
+    onPose(s) {
+      const kL = 12 * s.propJoints[0];
+      const kR = 12 * s.propJoints[1];
+      s.now[kL + 3] = -0.18; s.now[kL + 7] = handY; s.now[kL + 11] = -0.74;
+      s.now[kR + 3] = 0.18; s.now[kR + 7] = handY; s.now[kR + 11] = -0.74;
+    },
+  });
+  const rig = CUSTOM_EXERCISES['hoist-rotating-crunch'].buildRig(skin, 'male');
+  const getBlockY = () => {
+    const block = rig.group.children.find((c) => c.isMesh && Math.abs(c.geometry.parameters?.width - 0.24) < 1e-4 && Math.abs(c.geometry.parameters?.height - 0.22) < 1e-4);
+    assert.ok(block, 'expected weight stack moving block');
+    return block.position.y;
+  };
+
+  handY = 0.79;
+  rig.pose(skin, 0, { good: 1 });
+  rig.update(skin);
+  const restY = getBlockY();
+
+  handY = 1.09;
+  rig.pose(skin, 30, { good: 1 });
+  rig.update(skin);
+  const crunchY = getBlockY();
+
+  assert.ok(crunchY > restY + 0.20, `expected stack to rise on crunch: rest=${restY}, crunch=${crunchY}`);
+});
+
+test('ab-wheel-rollout aligns handMid.y to wheelCenterY and lifts body', () => {
+  const skin = makeJointSkinStub({
+    gripL: [-0.15, 0.30, 0.50],
+    gripR: [0.15, 0.30, 0.50],
+    shinL: [-0.10, 0.075, -0.33], // right at kneePivot (0, 0.075, -0.33)
+  });
+  const rig = CUSTOM_EXERCISES['ab-wheel-rollout'].buildRig(skin, 'male');
+  rig.pose(skin, 0, { good: 1 });
+  const handMidY = (skin.pos('gripL')[1] + skin.pos('gripR')[1]) / 2;
+  assert.ok(Math.abs(handMidY - 0.125) < 1e-3, `expected handMid.y ~= 0.125, got ${handMidY}`);
+  // Knee pivot itself must be elevated by liftY (+0.08: 0.075 -> 0.155).
+  assert.ok(Math.abs(skin.pos('shinL')[1] - 0.155) < 1e-4, `expected lifted knee pivot y=0.155, got ${skin.pos('shinL')[1]}`);
+});
+
+test('ab-coaster keeps carriage on curved rail and assisted-dip-machine clears shin sweep', () => {
+  const shinJointIdx = 4; // shinL
+  const skin = makeJointSkinStub({
+    shinL: [-0.10, 0.35, 0.50],
+    shinR: [0.10, 0.35, 0.50],
+  });
+  skin.spans = new Uint8Array([1]);
+  skin.bones = new Uint8Array([shinJointIdx]);
+  skin.bind = new Float32Array([0, 0, 0, 1]);
+  skin.points = new Float32Array([-0.10, 0.30, 0.20]);
+
+  const coaster = CUSTOM_EXERCISES['ab-coaster'].buildRig(skin, 'male');
+  const carriage = coaster.group.children.find((c) => c.isGroup && c.children.length >= 4);
+  assert.ok(carriage, 'expected knee carriage group');
+
+  // Override bend() to keep our synthetic shin vertex fixed at each tested Z.
+  skin.points[2] = 0.20;
+  coaster.update(skin);
+  const zLow = carriage.position.z;
+  const rotLow = carriage.rotation.x;
+
+  skin.points[2] = 0.80;
+  coaster.update(skin);
+  const zHigh = carriage.position.z;
+  const yHigh = carriage.position.y;
+  const rotHigh = carriage.rotation.x;
+
+  assert.ok(zHigh > zLow + 0.40, `expected carriage to advance along rail: ${zLow} -> ${zHigh}`);
+  assert.ok(yHigh > 0.40, `expected carriage to rise near front of rail, got ${yHigh}`);
+  assert.ok(rotLow > 0 && rotHigh < 0, `expected tangent pitch sign flip across rail: low=${rotLow}, high=${rotHigh}`);
+
+  const dip = CUSTOM_EXERCISES['assisted-dip-machine'].buildRig(skin, 'male');
+  const guideRods = dip.group.children.filter(
+    (c) => c.isMesh && Math.abs(c.geometry.parameters?.radiusTop - 0.016) < 1e-4 && Math.abs(c.geometry.parameters?.height - 1.38) < 1e-4,
+  );
+  assert.equal(guideRods.length, 2, 'expected 2 chrome guide rods');
+  for (const rod of guideRods) {
+    assert.ok(Math.abs(rod.position.x) >= 0.30, `expected guide rod outside |x| >= 0.30, got ${rod.position.x}`);
+  }
+});
