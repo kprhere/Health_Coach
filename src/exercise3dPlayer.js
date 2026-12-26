@@ -14,8 +14,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 export const DATA_BASES = [
-  'https://cdn.jsdelivr.net/gh/cihataykas/talktofit-3d-exercises@v2.0.0/data',
   'https://cihataykas.github.io/talktofit-3d-exercises',
+  'https://cdn.jsdelivr.net/gh/cihataykas/talktofit-3d-exercises@v2.0.0/data',
 ];
 export const CACHE_3D = 'recomp-os-3d-v1';
 
@@ -82,13 +82,203 @@ export function loadCatalog(opts) {
   if (useMemo && catalogPromise) return catalogPromise;
   const p = fetch3d('catalog.json', opts)
     .then((r) => r.json())
-    .then((items) => new Map(items.map((item) => [item.id, item])));
+    .then((items) => {
+      const map = new Map(items.map((item) => [item.id, item]));
+      for (const [id, entry] of Object.entries(CUSTOM_EXERCISES)) map.set(id, entry);
+      return map;
+    });
   if (useMemo) {
     catalogPromise = p;
     p.catch(() => { if (catalogPromise === p) catalogPromise = null; });
   }
   return p;
 }
+
+// ---- custom 3D machines not in upstream TalktoFit ----
+// Arsenal Strength M1 Selectorized Standing Lateral Raise (EOS asset #64):
+// fixed-height center column behind the user, top crossbeam with double cam
+// wheels, belt-driven shrouded weight stack, swinging angled lever arms with
+// dark teardrop lower links, and forward-pointing knurled chrome handles.
+export function buildArsenalLateralRaise(skin, sex = 'male') {
+  const female = sex === 'female';
+  const py = female ? 1.42 : 1.48;
+  const px = female ? 0.19 : 0.22;
+  const pz = -0.25;
+  const baseY = female ? 0.80 : 0.82;
+
+  const group = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.42, metalness: 0.35 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x242a32, roughness: 0.68, metalness: 0.15 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd8e0e6, roughness: 0.28, metalness: 0.6 });
+  const pinMat = new THREE.MeshStandardMaterial({ color: 0x34d0de, roughness: 0.35, metalness: 0.2 });
+
+  const addBox = (w, h, d, mat, x, y, z) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    mesh.position.set(x, y, z);
+    group.add(mesh);
+    return mesh;
+  };
+  const addCyl = (r, h, mat, x, y, z, rx = 0, segs = 20) => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, segs), mat);
+    mesh.position.set(x, y, z);
+    if (rx) mesh.rotation.x = rx;
+    group.add(mesh);
+    return mesh;
+  };
+
+  // Floor base H-frame + bolted foot pads.
+  addBox(0.56, 0.04, 0.12, darkMat, 0, 0.02, -0.36);
+  addBox(0.56, 0.04, 0.12, darkMat, 0, 0.02, -0.66);
+  addBox(0.14, 0.04, 0.42, darkMat, 0, 0.02, -0.51);
+  // Central vertical square column.
+  addBox(0.10, py + 0.04, 0.10, frameMat, 0, (py + 0.04) / 2, -0.36);
+  // Top horizontal crossbeam + dark ARSENAL STRENGTH nameplate recess.
+  addBox(0.60, 0.13, 0.11, frameMat, 0, py, -0.30);
+  addBox(0.40, 0.075, 0.01, darkMat, 0, py, -0.244);
+  // Rear strut connecting top beam to the weight stack housing.
+  addBox(0.10, 0.09, 0.28, frameMat, 0, py, -0.46);
+  // Side bearing caps on the crossbeam.
+  for (const side of [-1, 1]) {
+    addCyl(0.036, 0.15, darkMat, side * px, py, -0.31, Math.PI / 2, 20);
+    // Angled support bracket under crossbeam edge.
+    const gusset = addBox(0.03, 0.18, 0.06, frameMat, side * (px * 0.48), py - 0.11, -0.34);
+    gusset.rotation.z = side * 0.52;
+  }
+
+  // Rear shrouded selectorized weight stack housing + chrome guide rods.
+  addBox(0.04, py + 0.02, 0.26, darkMat, -0.17, (py + 0.02) / 2, -0.58);
+  addBox(0.04, py + 0.02, 0.26, darkMat, 0.17, (py + 0.02) / 2, -0.58);
+  addBox(0.38, 0.05, 0.28, darkMat, 0, py + 0.02, -0.58);
+  addBox(0.24, 0.42, 0.13, darkMat, 0, 0.27, -0.58); // static lower plates
+  addCyl(0.012, py - 0.08, chromeMat, -0.09, (py - 0.08) / 2 + 0.04, -0.58, 0, 12);
+  addCyl(0.012, py - 0.08, chromeMat, 0.09, (py - 0.08) / 2 + 0.04, -0.58, 0, 12);
+
+  // Moving selectorized weight block + cyan pin + flat vertical kevlar belt.
+  const stackBaseY = 0.62;
+  const stackBlock = addBox(0.22, 0.22, 0.12, frameMat, 0, stackBaseY, -0.58);
+  const stackPin = addCyl(0.012, 0.09, pinMat, 0.145, stackBaseY + 0.02, -0.58, 0, 12);
+  stackPin.rotation.z = Math.PI / 2;
+  const belt = addBox(0.036, 1, 0.012, darkMat, 0, 1.0, -0.49);
+
+  // Articulated left (-1) and right (+1) cam, pendulum arm, teardrop link, and chrome handle.
+  const arms = [-1, 1].map((side) => {
+    const cam = new THREE.Group();
+    cam.position.set(side * px, py, -0.37);
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.045, 28), darkMat);
+    wheel.rotation.x = Math.PI / 2;
+    cam.add(wheel);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.056, 16), chromeMat);
+    hub.rotation.x = Math.PI / 2;
+    cam.add(hub);
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.09, 0.052), frameMat);
+    spoke.position.y = -0.045;
+    cam.add(spoke);
+    group.add(cam);
+
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1, 0.045), frameMat);
+    const teardrop = new THREE.Mesh(new THREE.BoxGeometry(0.068, 1, 0.052), darkMat);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 16), chromeMat);
+    handle.rotation.x = Math.PI / 2;
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.02, 16), frameMat);
+    cap.rotation.x = Math.PI / 2;
+    group.add(beam, teardrop, handle, cap);
+
+    return { side, cam, beam, teardrop, handle, cap };
+  });
+
+  const handPos = new THREE.Vector3();
+  const dummyQuat = new THREE.Quaternion();
+  const joints = skin.propJoints || [];
+
+  const update = (curSkin) => {
+    let sumY = 0;
+    let count = 0;
+
+    arms.forEach((arm, idx) => {
+      const joint = joints[idx];
+      if (joint == null) return;
+      curSkin.hold(joint, handPos, dummyQuat);
+      sumY += handPos.y;
+      count += 1;
+
+      const pivX = arm.side * px;
+      const dx = handPos.x - pivX;
+      const dy = handPos.y - py;
+      const len = Math.max(0.18, Math.hypot(dx, dy));
+      // Angle from straight down (-Y) toward +X.
+      const angle = Math.atan2(dx, -dy);
+      arm.cam.rotation.z = angle;
+
+      // Upper 75% silver lever arm.
+      const beamLen = len * 0.78;
+      const ux = dx / len;
+      const uy = dy / len;
+      arm.beam.scale.y = beamLen;
+      arm.beam.position.set(pivX + ux * (beamLen / 2), py + uy * (beamLen / 2), pz);
+      arm.beam.rotation.z = angle;
+
+      // Lower 25% matte-black teardrop link connecting beam to handle mount.
+      const dropLen = len * 0.28;
+      const dropCenter = len - dropLen / 2;
+      arm.teardrop.scale.y = dropLen;
+      arm.teardrop.position.set(pivX + ux * dropCenter, py + uy * dropCenter, pz);
+      arm.teardrop.rotation.z = angle;
+
+      // Forward-pointing knurled chrome handle spanning from lever plane through hand grip.
+      const tipZ = handPos.z + 0.08;
+      const handleLen = Math.max(0.24, tipZ - pz);
+      arm.handle.scale.y = handleLen;
+      arm.handle.position.set(handPos.x, handPos.y, (pz + tipZ) / 2);
+      arm.cap.position.set(handPos.x, handPos.y, tipZ);
+    });
+
+    if (count > 0) {
+      const avgY = sumY / count;
+      const norm = Math.max(0, Math.min(1, (avgY - baseY) / 0.58));
+      const blockY = stackBaseY + norm * 0.34;
+      stackBlock.position.y = blockY;
+      stackPin.position.y = blockY + 0.02;
+      const beltTop = py - 0.02;
+      const beltBottom = blockY + 0.10;
+      const beltLen = Math.max(0.08, beltTop - beltBottom);
+      belt.scale.y = beltLen;
+      belt.position.y = (beltTop + beltBottom) / 2;
+    }
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [0, 0.90, -0.18],
+      from: [0.68, 0.18, 0.71],
+      height: 2.35,
+      width: 2.05,
+    },
+  };
+}
+
+export const CUSTOM_EXERCISES = {
+  'arsenal-standing-lateral-raise': {
+    id: 'arsenal-standing-lateral-raise',
+    name: 'Arsenal Standing Lateral Raise',
+    baseId: 'dumbbell-lateral-raise',
+    skipProp: true,
+    muscles: [
+      { name: 'Side Delts', share: 1.0 },
+      { name: 'Front Delts', share: 0.4 },
+      { name: 'Traps', share: 0.4 },
+    ],
+    mistakes: [
+      { id: 'swing', label: 'Body swings to help', region: 'back' },
+      { id: 'high', label: 'Arms go too high', region: 'shoulders' },
+      { id: 'bent', label: 'Elbows bend too much', region: 'elbows' },
+    ],
+    frames: 96,
+    fps: 30,
+    buildRig: buildArsenalLateralRaise,
+  },
+};
 
 // ---- TTF1 binary asset reader ----
 export class Asset {
@@ -601,11 +791,13 @@ export class ExercisePlayer {
   async load(id, sex, opacity = []) {
     this.request?.abort();
     const request = (this.request = new AbortController());
-    const clip = await this.library.clip(id, sex, request.signal);
+    const custom = Object.hasOwn(CUSTOM_EXERCISES, id) ? CUSTOM_EXERCISES[id] : null;
+    const clip = await this.library.clip(custom ? custom.baseId : id, sex, request.signal);
     const { rig, prop, stationary, pieces = [], rigid = [] } = clip.header;
+    const loadProp = prop && !custom?.skipProp;
     const [bones, moving, fixed, texture, ...machine] = await Promise.all([
       this.library.rig(rig),
-      prop ? this.library.equipment(prop) : null,
+      loadProp ? this.library.equipment(prop) : null,
       stationary ? this.library.equipment(stationary) : null,
       this.texture(sex),
       ...[...pieces.map(([name]) => name), ...rigid].map((name) => this.library.equipment(name)),
@@ -648,10 +840,12 @@ export class ExercisePlayer {
       group.add(mesh);
     });
     const turning = rigid.length ? group.children.slice(-rigid.length) : [];
+    const customRig = custom?.buildRig ? custom.buildRig(skin, sex) : null;
+    if (customRig) group.add(customRig.group);
     if (clip.header.water) group.add(surface(clip.header.water));
     if (clip.header.shadows && !clip.header.water) group.add(floor(clip.header.shadows));
     this.scene.add(group);
-    this.loaded = { skin, group, body, props, parts, rigid: turning };
+    this.loaded = { skin, group, body, props, parts, rigid: turning, customRig };
 
     this.clock = 0;
     this.last = 0;
@@ -663,7 +857,7 @@ export class ExercisePlayer {
     this.muscle = 0;
     this.opacity = opacity.map((o) => 0.8 * o);
     this.resize();
-    this.home = this.view(clip.header.camera);
+    this.home = this.view(customRig?.camera ?? clip.header.camera);
     this.controls.autoRotate = !still();
     this.look(this.home);
     this.draw();
@@ -834,6 +1028,7 @@ export class ExercisePlayer {
     }
     parts.forEach((part, i) => stretch(part, skin.ends, 6 * i));
     rigid.forEach((part, i) => place(part, skin.places, 7 * i));
+    this.loaded.customRig?.update(skin);
     this.options.onFrame?.(this.frame);
   }
 
@@ -915,7 +1110,7 @@ export class ExercisePlayer {
     this.camera.updateProjectionMatrix();
     const header = this.loaded?.skin.clip.header;
     if (header) {
-      this.home = this.view(header.camera);
+      this.home = this.view(this.loaded.customRig?.camera ?? header.camera);
       const guide = this.mistake && header.guides?.[this.mistake.id];
       this.move = null;
       this.look(guide ? this.view(guide) : this.home);

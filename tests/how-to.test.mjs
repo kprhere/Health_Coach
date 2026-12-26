@@ -77,3 +77,23 @@ test('demo3dFor handles verified slugs and rejects unknown/prototype names', () 
     assert.equal(demo3dFor(name), null);
   }
 });
+
+test('Arsenal Standing Lateral Raise uses custom standing 3D machine and accurate copy', () => {
+  assert.equal(demo3dFor('Arsenal Standing Lateral Raise'), 'arsenal-standing-lateral-raise');
+  assert.equal(movekitUrl('Arsenal Standing Lateral Raise'), null);
+  const guide = howToFor('Arsenal Standing Lateral Raise');
+  const full = `${guide.setup} ${guide.steps.join(' ')}`;
+  assert.match(full, /knurled/i);
+  assert.match(full, /back to the center post/i);
+  assert.doesNotMatch(full, /\bpads\b/i);
+  assert.doesNotMatch(full, /adjust the machine/i);
+});
+
+test('Life Fitness dual Pec Deck and Reverse Pec Deck describe top cam pin setup', () => {
+  const pec = howToFor('Pec Deck');
+  const rear = howToFor('Reverse Pec Deck');
+  assert.match(`${pec.setup} ${pec.steps.join(' ')}`, /cam pins?.*Pectoral Fly/i);
+  assert.match(`${rear.setup} ${rear.steps.join(' ')}`, /cam pins?.*Rear Deltoid/i);
+  assert.equal(demo3dFor('Pec Deck'), 'machine-pec-fly');
+  assert.equal(demo3dFor('Reverse Pec Deck'), 'reverse-pec-deck');
+});

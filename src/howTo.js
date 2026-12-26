@@ -40,10 +40,10 @@ export const HOW_TO = {
     'Press the handles forward until your arms are nearly straight, and squeeze your chest.',
     'Return slowly until you feel a stretch, stopping before the stack touches down.',
   ], 'machine-chest-press'),
-  'Pec Deck': H('Set the seat so the handles are at chest height. Sit with your back flat on the pad and a slight bend in your elbows.', [
-    'Bring the handles together in a wide arc, as if hugging a tree.',
-    'Squeeze your chest for a second where the handles meet.',
-    'Open slowly until you feel a chest stretch, without letting your shoulders roll forward.',
+  'Pec Deck': H('On the Life Fitness Pectoral Fly / Rear Deltoid machine, pull the top cam pins to swing both arms back into the wide Pectoral Fly start position (a comfortable chest stretch, not behind shoulder comfort). Set the seat so the handles line up with mid-chest and sit with your back flat on the pad.', [
+    'Hold the handles with a slight, fixed bend in your elbows and pull your shoulder blades back against the pad.',
+    'Sweep the handles together in front of your chest in a wide hugging arc and squeeze for 1 second.',
+    'Open slowly until you feel a chest stretch, without letting your shoulders roll forward or the stack slam.',
   ], 'machine-pec-fly'),
   'Cable Fly': H('Set both pulleys at about chest height. Hold a handle in each hand and step forward into a staggered stance.', [
     'Lean slightly forward with a soft bend in your elbows, and keep that bend fixed.',
@@ -164,10 +164,10 @@ export const HOW_TO = {
     'Open your arms out wide, leading with your elbows, little fingers up.',
     'Pause at shoulder level and lower slowly. Do not turn it into a row.',
   ], 'dumbbell-rear-delt-fly'),
-  'Reverse Pec Deck': H('Sit facing the pad with your chest against it. Set the handles at shoulder height.', [
-    'Hold the handles with a slight, fixed bend in your elbows.',
-    'Open your arms out and back until they are in line with your shoulders.',
-    'Squeeze for a second, then return slowly.',
+  'Reverse Pec Deck': H('On the Life Fitness Pectoral Fly / Rear Deltoid machine, pull the top cam pins to swing both arms all the way forward together into the Rear Deltoid start position. Set the seat so the handles are at shoulder height and sit facing the pad with your chest flat against it.', [
+    'Hold the handles in front of you (palms facing in or down) with a slight, fixed bend in your elbows.',
+    'Sweep your arms out and back in a wide arc until they line up with your shoulders—do not shrug or pull far past your torso.',
+    'Squeeze your rear delts for 1 second, then return slowly without letting the stack touch down.',
   ], 'reverse-pec-deck'),
 
   // ---- Biceps ----
@@ -673,11 +673,12 @@ export const HOW_TO = {
     'Squeeze your lower abs at the top.',
     'Lower slowly without letting the carriage drop. Turn your knees to one side to work the obliques.',
   ]),
-  'Arsenal Standing Lateral Raise': H('Adjust the machine so its pivots line up with your shoulders. Stand tall with your arms against the pads or handles.', [
-    'Lead with your elbows and raise your arms out to the sides.',
-    'Stop at about shoulder height and pause.',
-    'Lower slowly, keeping your torso still and shoulders down.',
-  ], 'machine-lateral-raise'),
+  'Arsenal Standing Lateral Raise': H('Set the pin on the weight stack behind the center post (start light—the belt-driven cam arms keep tension from the bottom). Stand tall in front of the machine with your back to the center post and your shoulders aligned with the top pivots, holding one knurled handle in each hand at your sides.', [
+    'Keep a slight, fixed bend in your elbows, brace your core and pull your shoulders down away from your ears.',
+    'Raise both arms out to the sides in a smooth arc, leading with your elbows, until your arms reach shoulder height.',
+    'Pause for 1 second at the top without shrugging or swinging your torso.',
+    'Lower slowly back toward your sides without letting the weight stack touch down. You can also work one arm at a time.',
+  ]),
   'Arsenal Laying Pec Fly': H('Load both sides equally. Lie back with your shoulder blades pulled together and hold the handles with soft elbows.', [
     'Bring the handles together over your chest in a wide arc.',
     'Squeeze your chest where they meet.',
@@ -822,7 +823,7 @@ export const DEMO_3D = {
   'Life Fitness Abdominal': 'machine-crunch',
   'Life Fitness Torso Rotation': 'selectorized-torso-rotation-machine',
   'Life Fitness Back Extension': 'machine-back-extension',
-  'Arsenal Standing Lateral Raise': 'machine-lateral-raise',
+  'Arsenal Standing Lateral Raise': 'arsenal-standing-lateral-raise',
   'Life Fitness Bicep Curl': 'machine-preacher-curl',
   'Life Fitness Leg Press': 'machine-horizontal-leg-press',
 };
