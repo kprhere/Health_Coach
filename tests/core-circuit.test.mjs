@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultState, migrateState, muscleGroupsOf, isTimedExercise, exerciseMeta } from '../src/helpers.js';
+import { defaultState, migrateState, muscleGroupsOf, isTimedExercise, exerciseMeta, loadingKind } from '../src/helpers.js';
 import { EXERCISES } from '../src/data.js';
 
 const circuitOf = (s) => s.program.days[3].blocks.find((b) => b.name === 'Core Circuit');
@@ -17,6 +17,7 @@ test('every new ab move has a library entry that counts toward core', () => {
     assert.ok(EXERCISES[EXERCISES[n].sub], `${n} substitute exists`);
   });
   assert.equal(isTimedExercise('Scissor Kicks', defaultState(), '30s'), true);
+  assert.equal(loadingKind('Cocoon Pass', EXERCISES['Cocoon Pass'].eq), null, 'Cocoon Pass must not trigger two-sided machine PlateCalculator');
 });
 
 test('migration 17 rewrites an untouched old circuit and keeps edited ones', () => {
