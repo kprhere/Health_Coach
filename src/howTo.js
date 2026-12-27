@@ -464,6 +464,11 @@ export const HOW_TO = {
     'Cross one leg over the other in small, quick movements.',
     'Keep breathing. Raise your legs higher if your lower back starts to lift.',
   ]),
+  'Cocoon Pass': H('Lie flat on your back holding a light plate or dumbbell overhead with your legs extended just off the floor.', [
+    'Press your lower back into the mat and brace your core before starting.',
+    'Crunch your upper back up while pulling your knees in so your hands and shins meet over your midsection.',
+    'Pass the plate smoothly between your hands and knees (or tap it to your shins), then extend slowly back to the start.',
+  ]),
   'Rainbows': H('Sit tall leaning slightly back (balanced or supported on your hands) with your knees bent and feet off the floor.', [
     'Keep your chest up and your shoulders away from your ears.',
     'Swing both knees up and over in a wide arc to the other side.',
