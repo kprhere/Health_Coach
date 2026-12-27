@@ -1508,17 +1508,74 @@ input.input[type="date"] {
 }
 input.input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
 
-/* Home Screen app: anchor the nav from the TOP using the physical screen
-   height. iOS can leave the layout height short after the keyboard closes,
-   which drags anything pinned with bottom: 0 to mid-screen. top is not
-   affected by that bug. */
-html.nav-anchored .bottom-nav {
-  bottom: auto;
-  top: var(--nav-top);
-  transform: translate(-50%, -100%);
-}
-
 .build-stamp {
   text-align: center; margin: 18px 0 calc(var(--nav-h, 64px) + 18px);
   font-family: var(--mono); font-size: 10px; letter-spacing: 0.6px; color: var(--muted); opacity: 0.8;
+}
+
+/* ============================================================
+   Phone/tablet flex app shell (permanent iOS floating-nav fix)
+   Under 1024px the document never scrolls: .app is locked to the
+   viewport as a flex column, .app-body scrolls internally, and
+   .bottom-nav sits in-flow below .app-body (never position: fixed,
+   no transform, no backdrop-filter GPU layer). Content inside
+   .app-body is clipped above .bottom-nav, so the bar cannot float
+   mid-screen on iOS 26 (WebKit 297779) or during keyboard close.
+   Desktop (>= 1024px) keeps normal page scrolling and .sidebar.
+   ============================================================ */
+@media (max-width: 1023.98px) {
+  html, body, #root {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+  }
+  .app {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--app-h, 100%);
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .app-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+  .app-main {
+    padding-bottom: 24px;
+  }
+  html.kb-open .app-main {
+    padding-bottom: 42vh;
+  }
+  .build-stamp {
+    margin: 18px 0 18px;
+  }
+  .bottom-nav {
+    position: relative;
+    left: auto;
+    bottom: auto;
+    top: auto;
+    transform: none;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: none;
+    background: rgba(12, 17, 23, 0.96);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    padding-left: max(0px, calc((100% - 640px) / 2));
+    padding-right: max(0px, calc((100% - 640px) / 2));
+  }
 }
