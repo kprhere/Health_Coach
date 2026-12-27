@@ -1,19 +1,20 @@
 // Keeps the bottom nav on the real bottom of the screen in the iPhone Home
 // Screen app.
 //
-// The bug: after the keyboard closes, iOS can leave the page's layout height
-// at the shorter "keyboard open" value. Everything pinned with bottom: 0 then
-// sits where the top of the keyboard was, mid-screen, until something forces
-// a re-layout. Seen 2026-11-16 (Fuel) and 2026-11-18 (Train).
+// On phones/tablets (<= 1023px) styles.css puts .app in a viewport-locked flex
+// column where .app-body scrolls internally and .bottom-nav sits in-flow below
+// it (no position: fixed, no transform, no backdrop-filter). That makes it
+// structurally impossible for .bottom-nav to float mid-screen over content on
+// iOS 26 (WebKit 297779) or during keyboard dismissal races.
 //
-// Three layers, so one failing on a given iOS version does not bring it back:
-//   1. While a text field has focus the nav is hidden (it would ride up over
-//      the fields being filled in).
-//   2. When the keyboard closes, scroll the page 1px and back. A real scroll is
-//      what makes iOS restore the full layout height.
-//   3. Safety net: whenever the visible screen bottom is lower than the layout
-//      bottom, move the nav down by the difference (--nav-lift). In the
-//      full-screen Home Screen app the visible bottom is the physical screen.
+// This guard handles the remaining iOS quirks:
+//   1. While a text field has focus the nav is hidden (html.kb-open) and any
+//      field covered by the keypad is scrolled up into view inside .app-body.
+//   2. When the keyboard closes, undo any stray document pan to 0 and nudge a
+//      1px scroll so iOS restores its full layout height, with follow-up checks.
+//   3. Safety net: whenever standalone iOS leaves innerHeight shorter than the
+//      physical screen after keyboard close, restore --app-h (and --nav-lift)
+//      until iOS recovers.
 
 const TEXT_INPUT_SKIP = /^(checkbox|radio|button|submit|reset|range|color|file|image|hidden)$/i;
 
@@ -53,26 +54,51 @@ function standaloneScreenHeight(win) {
   return win.innerWidth > win.innerHeight * 1.2 ? short : long;
 }
 
+// The element that scrolls on phones/tablets (styles.css flex app shell), or
+// null when the page scrolls normally (desktop, or before the app has rendered).
+export function appScroller(win = window, doc = document) {
+  const el = doc.querySelector && doc.querySelector('.app-body');
+  if (!el || !win.getComputedStyle) return null;
+  const oy = win.getComputedStyle(el).overflowY;
+  return oy === 'auto' || oy === 'scroll' ? el : null;
+}
+
+// Scroll the app back to the top on whichever element actually scrolls.
+export function scrollAppToTop(win = window, doc = document) {
+  const shell = appScroller(win, doc);
+  if (shell) shell.scrollTop = 0;
+  win.scrollTo(0, 0);
+}
+
 export function installViewportGuard(win = window, doc = document) {
   const root = doc.documentElement;
   let typing = false;
   let frame = 0; // 1 while an update is queued
+  let focusInTimer = 0;
+  let focusOutTimer = 0;
+  let followUpTimers = [];
+
+  const clearTimer = (id) => {
+    if (id && win.clearTimeout) win.clearTimeout(id);
+  };
+  const clearFocusTimers = () => {
+    clearTimer(focusInTimer);
+    focusInTimer = 0;
+    clearTimer(focusOutTimer);
+    focusOutTimer = 0;
+    while (followUpTimers.length) clearTimer(followUpTimers.pop());
+  };
+
+  const clearAppHeight = () => {
+    if (root.style.removeProperty) root.style.removeProperty('--app-h');
+    else root.style.setProperty('--app-h', '100%');
+  };
 
   const apply = () => {
     frame = 0;
-    // Anchor the nav from the TOP at the bottom of what is actually visible
-    // (visualViewport). A fixed element's top is not moved by iOS leaving the
-    // layout height short after the keyboard closes; bottom: 0 is.
-    const vv = win.visualViewport;
-    const touch = win.matchMedia && win.matchMedia('(pointer: coarse)').matches;
-    if (touch && vv && vv.height > 0 && !typing) {
-      const screenH = standaloneScreenHeight(win);
-      let visibleBottom = (vv.offsetTop || 0) + vv.height;
-      if (screenH > 0 && Math.abs(screenH - visibleBottom) < 120) visibleBottom = Math.max(visibleBottom, screenH);
-      root.classList.add('nav-anchored');
-      root.style.setProperty('--nav-top', `${Math.round(visibleBottom)}px`);
-    } else {
-      root.classList.remove('nav-anchored');
+    const shell = appScroller(win, doc);
+    if (shell && !typing && (win.scrollY || win.scrollX)) {
+      win.scrollTo(0, 0);
     }
     const lift = navLift({
       layoutHeight: win.innerHeight,
@@ -81,6 +107,13 @@ export function installViewportGuard(win = window, doc = document) {
       typing,
     });
     root.style.setProperty('--nav-lift', `${lift}px`);
+
+    if (shell && !typing) {
+      if (lift > 0) root.style.setProperty('--app-h', `${Math.round(win.innerHeight + lift)}px`);
+      else clearAppHeight();
+    } else {
+      clearAppHeight();
+    }
   };
   const schedule = () => {
     if (frame) return;
@@ -89,27 +122,68 @@ export function installViewportGuard(win = window, doc = document) {
   };
 
   const relayout = () => {
+    const shell = appScroller(win, doc);
+    if (shell) {
+      // iOS may have panned the document to show the field; undo that, then
+      // nudge the inner scroller 1px and back so iOS redoes the layout.
+      if (win.scrollY || win.scrollX) win.scrollTo(0, 0);
+      const top = shell.scrollTop;
+      const max = Math.max(0, shell.scrollHeight - shell.clientHeight);
+      shell.scrollTop = top < max ? top + 1 : Math.max(0, top - 1);
+      win.requestAnimationFrame(() => {
+        if (typing) return;
+        shell.scrollTop = top;
+        if (win.scrollY || win.scrollX) win.scrollTo(0, 0);
+        schedule();
+      });
+      return;
+    }
     // Scroll 1px and back so iOS recomputes the layout height.
     const y = win.scrollY;
     const maxY = Math.max(0, doc.documentElement.scrollHeight - win.innerHeight);
     win.scrollTo(0, y < maxY ? y + 1 : Math.max(0, y - 1));
-    win.requestAnimationFrame(() => { win.scrollTo(0, y); schedule(); });
+    win.requestAnimationFrame(() => {
+      if (typing) return;
+      win.scrollTo(0, y);
+      schedule();
+    });
   };
 
   doc.addEventListener('focusin', (event) => {
-    if (!typesKeyboard(event.target)) return;
+    const target = event.target;
+    if (!typesKeyboard(target)) return;
+    clearFocusTimers();
     typing = true;
     root.classList.add('kb-open');
     schedule();
+    focusInTimer = win.setTimeout(() => {
+      focusInTimer = 0;
+      if (!typing || doc.activeElement !== target) return;
+      const shell = appScroller(win, doc);
+      if (!shell || !target.getBoundingClientRect) return;
+      // Do not scroll the background app shell when typing inside a fixed Sheet modal.
+      if ((shell.contains && !shell.contains(target)) || (target.closest && target.closest('.sheet'))) return;
+      const vv = win.visualViewport;
+      const vvTop = (vv && vv.offsetTop) || 0;
+      const vvH = (vv && vv.height > 0) ? vv.height : win.innerHeight;
+      const visibleBottom = vvTop + vvH;
+      const rect = target.getBoundingClientRect();
+      if (rect.bottom > visibleBottom - 16) {
+        shell.scrollTop += Math.round(rect.bottom - (vvTop + vvH * 0.62));
+      }
+    }, 250);
   });
   doc.addEventListener('focusout', () => {
-    win.setTimeout(() => {
+    clearTimer(focusOutTimer);
+    focusOutTimer = win.setTimeout(() => {
+      focusOutTimer = 0;
       if (typesKeyboard(doc.activeElement)) return;
       typing = false;
       root.classList.remove('kb-open');
       relayout();
       // iOS finishes the keyboard animation after focusout; check again.
-      win.setTimeout(schedule, 350);
+      followUpTimers.push(win.setTimeout(schedule, 350));
+      followUpTimers.push(win.setTimeout(schedule, 650));
     }, 120);
   });
 

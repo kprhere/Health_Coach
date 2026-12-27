@@ -54,6 +54,7 @@ import { stampChanges } from './syncMerge.js';
 import { ProgressPhotos } from './ProgressPhotos.jsx';
 import { MuscleMap, RangeToggle } from './MuscleMap.jsx';
 import { getSyncSecret, setSyncSecret, mirrorSyncUrl, restoreSyncCredentials, requestPersistentStorage } from './secretStore.js';
+import { scrollAppToTop } from './viewportGuard.js';
 
 // The sync passphrase lives on-device only, outside app state, so it never
 // ends up in an exported JSON backup. secretStore.js keeps it alive through
@@ -2417,7 +2418,7 @@ export default function BodyRecompOS() {
     if (stamped !== state) { setState(stamped); return; }
     saveState(state);
   }, [state]);
-  useEffect(() => { window.scrollTo(0, 0); }, [tab]);
+  useEffect(() => { scrollAppToTop(); }, [tab]);
 
   // Silently prewarm today's scheduled 3D demos on idle so the first "How to"
   // tap opens instantaneously (~10–50 ms instead of 3–4 s).
