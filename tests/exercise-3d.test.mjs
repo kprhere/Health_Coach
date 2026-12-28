@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import {
   CACHE_3D,
   CUSTOM_EXERCISES,
+  POSE_STABILIZERS,
   DATA_BASES,
   Library,
   buildArsenalLateralRaise,
@@ -839,5 +840,286 @@ test('ab-coaster keeps carriage on curved rail and assisted-dip-machine clears s
   assert.equal(guideRods.length, 2, 'expected 2 chrome guide rods');
   for (const rod of guideRods) {
     assert.ok(Math.abs(rod.position.x) >= 0.30, `expected guide rod outside |x| >= 0.30, got ${rod.position.x}`);
+  }
+});
+
+test('all refactored custom rigs lock planes and keep machine arms rigid without stretching', () => {
+  const makeFullArmSkin = (poses) => {
+    const names = [
+      'pelvis', 'chest', 'head',
+      'upperL', 'fore0L', 'fore1L', 'fore2L', 'gripL',
+      'upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR',
+    ];
+    const idx = (n) => names.indexOf(n);
+    const now = new Float64Array(names.length * 12);
+    const setPos = (i, x, y, z) => {
+      const k = i * 12;
+      now[k] = 1; now[k + 5] = 1; now[k + 10] = 1;
+      now[k + 3] = x; now[k + 7] = y; now[k + 11] = z;
+    };
+    return {
+      joints: names.map((name) => ({ name })),
+      propJoints: [idx('gripL'), idx('gripR')],
+      now,
+      frames: poses.length,
+      pose(frame, _weights, skipBend) {
+        now.fill(0);
+        setPos(idx('chest'), 0, 1.1, 0);
+        const p = poses[frame % poses.length];
+        for (const side of [-1, 1]) {
+          const s = side < 0 ? 'L' : 'R';
+          setPos(idx(`upper${s}`), side * 0.18, p.shY ?? 1.38, p.shZ ?? -0.05);
+          setPos(idx(`fore0${s}`), side * (p.x * 0.8), (p.y + (p.shY ?? 1.38)) / 2, p.z);
+          setPos(idx(`fore1${s}`), side * (p.x * 0.9), (p.y + (p.shY ?? 1.38)) / 2, p.z);
+          setPos(idx(`fore2${s}`), side * p.x, p.y, p.z);
+          setPos(idx(`grip${s}`), side * p.x, p.y, p.z);
+        }
+        if (!skipBend) { this.bend(); this.shade(); }
+      },
+      bend() {},
+      shade() {},
+      hold(j, pos, quat) {
+        const k = j * 12;
+        pos.set(now[k + 3], now[k + 7], now[k + 11]);
+        quat.identity();
+      },
+      pos(name) {
+        const k = idx(name) * 12;
+        return [now[k + 3], now[k + 7], now[k + 11]];
+      },
+    };
+  };
+
+  // 1) standing-machine-shoulder-press: locks X & Z, carriage moves vertically with zero stretch
+  for (const sex of ['male', 'female']) {
+    const f = sex === 'female';
+    const skin = makeFullArmSkin([
+      { x: f ? 0.27 : 0.34, y: f ? 1.45 : 1.52, z: 0.01, shY: f ? 1.35 : 1.44, shZ: -0.06 },
+      { x: f ? 0.18 : 0.24, y: f ? 1.72 : 1.80, z: -0.02, shY: f ? 1.35 : 1.44, shZ: -0.06 },
+      { x: f ? 0.11 : 0.16, y: f ? 1.97 : 2.07, z: -0.05, shY: f ? 1.35 : 1.44, shZ: -0.06 },
+    ]);
+    const rig = CUSTOM_EXERCISES['standing-machine-shoulder-press'].buildRig(skin, sex);
+    const carriage = rig.group.getObjectByName('pressCarriage');
+    assert.ok(carriage);
+    const xs = [], zs = [], ys = [];
+    for (let i = 0; i < skin.frames; i++) {
+      rig.pose(skin, i, { good: 1 });
+      rig.update(skin);
+      const gl = skin.pos('gripL');
+      xs.push(gl[0]); zs.push(gl[2]); ys.push(carriage.position.y);
+    }
+    assert.ok(Math.max(...xs) - Math.min(...xs) < 0.005, `${sex} press X span too large`);
+    assert.ok(Math.max(...zs) - Math.min(...zs) < 0.005, `${sex} press Z span too large`);
+    assert.ok(ys[2] > ys[0] + 0.40, `${sex} press carriage must rise cleanly`);
+  }
+
+  // 2) arsenal-laying-pec-fly: locks Z, rotates rigid armPivot (zero radial beam scaling)
+  for (const sex of ['male', 'female']) {
+    const f = sex === 'female';
+    const skin = makeFullArmSkin([
+      { x: f ? 0.08 : 0.12, y: f ? 1.10 : 1.17, z: -0.42, shY: f ? 0.55 : 0.58, shZ: -0.39 },
+      { x: f ? 0.41 : 0.48, y: f ? 0.96 : 1.01, z: -0.38, shY: f ? 0.55 : 0.58, shZ: -0.39 },
+      { x: f ? 0.67 : 0.75, y: f ? 0.66 : 0.72, z: -0.36, shY: f ? 0.55 : 0.58, shZ: -0.39 },
+    ]);
+    const rig = CUSTOM_EXERCISES['arsenal-laying-pec-fly'].buildRig(skin, sex);
+    const beam = rig.group.getObjectByName('radialBeamL');
+    const pivot = rig.group.getObjectByName('armPivotL');
+    assert.ok(beam && pivot);
+    const zs = [], scales = [], rots = [];
+    for (let i = 0; i < skin.frames; i++) {
+      rig.pose(skin, i, { good: 1 });
+      rig.update(skin);
+      zs.push(skin.pos('gripL')[2]);
+      scales.push(beam.scale.y);
+      rots.push(pivot.rotation.z);
+    }
+    assert.ok(Math.max(...zs) - Math.min(...zs) < 0.005, `${sex} pec fly Z span too large`);
+    assert.ok(Math.max(...scales) - Math.min(...scales) < 1e-6, `${sex} pec fly beam must never stretch`);
+    assert.ok(Math.abs(rots[2] - rots[0]) > 0.8, `${sex} pec fly arm must swing`);
+  }
+
+  // 3) arsenal-standing-lateral-raise: locks Z, keeps armBeam & armHandle at constant length
+  for (const sex of ['male', 'female']) {
+    const f = sex === 'female';
+    const skin = makeFullArmSkin([
+      { x: f ? 0.24 : 0.28, y: f ? 0.80 : 0.82, z: 0.06, shY: f ? 1.35 : 1.41, shZ: 0.0 },
+      { x: f ? 0.58 : 0.66, y: f ? 1.05 : 1.12, z: 0.01, shY: f ? 1.35 : 1.41, shZ: 0.0 },
+      { x: f ? 0.68 : 0.77, y: f ? 1.34 : 1.40, z: -0.02, shY: f ? 1.35 : 1.41, shZ: 0.0 },
+    ]);
+    const rig = CUSTOM_EXERCISES['arsenal-standing-lateral-raise'].buildRig(skin, sex);
+    const beam = rig.group.getObjectByName('armBeamL');
+    const handle = rig.group.getObjectByName('armHandleL');
+    assert.ok(beam && handle);
+    const zs = [], bScales = [], hScales = [];
+    for (let i = 0; i < skin.frames; i++) {
+      rig.pose(skin, i, { good: 1 });
+      rig.update(skin);
+      zs.push(skin.pos('gripL')[2]);
+      bScales.push(beam.scale.y);
+      hScales.push(handle.scale.y);
+    }
+    assert.ok(Math.max(...zs) - Math.min(...zs) < 0.005, `${sex} lat raise Z span too large`);
+    assert.ok(Math.max(...bScales) - Math.min(...bScales) < 1e-6, `${sex} lat raise beam must never stretch`);
+    assert.ok(Math.max(...hScales) - Math.min(...hScales) < 1e-6, `${sex} lat raise handle must never stretch`);
+  }
+
+  // 4) hoist-rotating-crunch / oblique: rigid rotating armPivot (zero beam scaling)
+  for (const id of ['hoist-rotating-crunch', 'hoist-oblique-crunch']) {
+    const skin = makeFullArmSkin([
+      { x: 0.184, y: 0.788, z: -0.742 },
+      { x: 0.184, y: 1.015, z: -0.573 },
+      { x: 0.184, y: 1.094, z: -0.389 },
+    ]);
+    const rig = CUSTOM_EXERCISES[id].buildRig(skin, 'male');
+    const beam = rig.group.getObjectByName('crunchBeamL');
+    const pivot = rig.group.getObjectByName('armPivotL');
+    assert.ok(beam && pivot);
+    const scales = [], rots = [];
+    for (let i = 0; i < skin.frames; i++) {
+      rig.pose(skin, i, { good: 1 });
+      rig.update(skin);
+      scales.push(beam.scale.y);
+      rots.push(pivot.rotation.x);
+    }
+    assert.ok(Math.max(...scales) - Math.min(...scales) < 1e-6, `${id} beam must never stretch`);
+    assert.ok(rots[2] - rots[0] > 0.8, `${id} armPivot must rotate forward on crunch`);
+  }
+
+  // 5) dual-low-pulley-curl: locks lateral X wobble
+  for (const sex of ['male', 'female']) {
+    const skin = makeFullArmSkin([
+      { x: 0.30, y: 0.82, z: -0.10, shY: 1.38, shZ: -0.10 },
+      { x: 0.33, y: 0.95, z: 0.08, shY: 1.38, shZ: -0.10 },
+      { x: 0.22, y: 1.38, z: 0.10, shY: 1.38, shZ: -0.10 },
+    ]);
+    const rig = CUSTOM_EXERCISES['dual-low-pulley-curl'].buildRig(skin, sex);
+    const xs = [];
+    for (let i = 0; i < skin.frames; i++) {
+      rig.pose(skin, i, { good: 1 });
+      rig.update(skin);
+      xs.push(skin.pos('gripL')[0]);
+    }
+    assert.ok(Math.max(...xs) - Math.min(...xs) < 0.005, `${sex} dual pulley curl X span too large`);
+  }
+});
+
+test('POSE_STABILIZERS eliminates lateral wobble and updates skin.ends safely on all 6 upstream clips', () => {
+  const expectedKeys = [
+    'kneeling-cable-crunch',
+    'band-shoulder-dislocates',
+    'dumbbell-curl',
+    'dumbbell-hammer-curl',
+    'dumbbell-incline-curl',
+    'bayesian-curl',
+  ];
+  assert.deepEqual(Object.keys(POSE_STABILIZERS).sort(), expectedKeys.sort());
+
+  const makeStabSkin = (poses, endsLen = 0) => {
+    const names = [
+      'pelvis', 'chest', 'head',
+      'upperL', 'fore0L', 'fore1L', 'fore2L', 'gripL',
+      'upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR',
+    ];
+    const idx = (n) => names.indexOf(n);
+    const now = new Float64Array(names.length * 12);
+    const setPos = (i, x, y, z) => {
+      const k = i * 12;
+      now[k] = 1; now[k + 5] = 1; now[k + 10] = 1;
+      now[k + 3] = x; now[k + 7] = y; now[k + 11] = z;
+    };
+    const ends = new Float32Array(endsLen);
+    return {
+      joints: names.map((name) => ({ name })),
+      propJoints: [idx('gripL'), idx('gripR')],
+      now,
+      ends,
+      frames: poses.length,
+      pose(frame, _weights, skipBend) {
+        now.fill(0);
+        const p = poses[frame % poses.length];
+        setPos(idx('chest'), 0, p.cY ?? 1.1, p.cZ ?? 0);
+        if (endsLen >= 36) {
+          ends[0] = 0; ends[1] = 1.3; ends[2] = -0.1;
+          ends[3] = -p.x; ends[4] = p.y; ends[5] = p.z;
+          ends[18] = 0; ends[19] = 1.3; ends[20] = -0.1;
+          ends[21] = p.x; ends[22] = p.y; ends[23] = p.z;
+        } else if (endsLen >= 18) {
+          ends[0] = -p.x; ends[1] = p.y; ends[2] = p.z;
+          ends[3] = p.x; ends[4] = p.y; ends[5] = p.z;
+        }
+        for (const side of [-1, 1]) {
+          const s = side < 0 ? 'L' : 'R';
+          setPos(idx(`upper${s}`), side * 0.18, p.shY ?? 1.38, p.shZ ?? -0.05);
+          setPos(idx(`fore0${s}`), side * (p.x * 0.8), (p.y + (p.shY ?? 1.38)) / 2, p.z);
+          setPos(idx(`fore1${s}`), side * (p.x * 0.9), (p.y + (p.shY ?? 1.38)) / 2, p.z);
+          setPos(idx(`fore2${s}`), side * p.x, p.y, p.z);
+          setPos(idx(`grip${s}`), side * p.x, p.y, p.z);
+        }
+        if (!skipBend) { this.bend(); this.shade(); }
+      },
+      bend() {},
+      shade() {},
+      hold(j, pos, quat) {
+        const k = j * 12;
+        pos.set(now[k + 3], now[k + 7], now[k + 11]);
+        quat.identity();
+      },
+      pos(name) {
+        const k = idx(name) * 12;
+        return [now[k + 3], now[k + 7], now[k + 11]];
+      },
+    };
+  };
+
+  // Chest-locked cable crunch keeps rope width constant across 48 cm raw flap
+  {
+    const skin = makeStabSkin([
+      { x: 0.16, y: 1.11, z: -0.28, cY: 1.0, cZ: -0.35 },
+      { x: 0.40, y: 0.78, z: 0.04, cY: 0.78, cZ: -0.15 },
+      { x: 0.17, y: 0.55, z: 0.07, cY: 0.62, cZ: -0.08 },
+    ], 42);
+    const stab = POSE_STABILIZERS['kneeling-cable-crunch'](skin, 'male');
+    const widths = [];
+    for (let i = 0; i < skin.frames; i++) {
+      stab.pose(skin, i, { good: 1 });
+      widths.push(Math.abs(skin.ends[21] - skin.ends[3]));
+      for (const v of skin.ends) assert.ok(Number.isFinite(v), 'NaN in cable crunch ends');
+    }
+    assert.ok(Math.max(...widths) - Math.min(...widths) < 0.005, `cable crunch rope width fluctuated: ${widths}`);
+  }
+
+  // Band shoulder dislocates locks X and updates band endpoints
+  {
+    const skin = makeStabSkin([
+      { x: 0.40, y: 0.86, z: 0.12, shY: 1.44, shZ: 0 },
+      { x: 0.57, y: 1.67, z: -0.40, shY: 1.44, shZ: 0 },
+      { x: 0.45, y: 0.89, z: -0.17, shY: 1.44, shZ: 0 },
+    ], 18);
+    const stab = POSE_STABILIZERS['band-shoulder-dislocates'](skin, 'male');
+    const xs = [];
+    for (let i = 0; i < skin.frames; i++) {
+      stab.pose(skin, i, { good: 1 });
+      xs.push(skin.ends[0]);
+      for (const v of skin.ends) assert.ok(Number.isFinite(v), 'NaN in band dislocates ends');
+    }
+    assert.ok(Math.max(...xs) - Math.min(...xs) < 0.005, `band dislocates X wobbled: ${xs}`);
+  }
+
+  // Standing/incline/bayesian curls lock X (and bayesian shifts stirrup ends)
+  for (const id of ['dumbbell-curl', 'dumbbell-hammer-curl', 'dumbbell-incline-curl', 'bayesian-curl']) {
+    const isBayes = id === 'bayesian-curl';
+    const skin = makeStabSkin([
+      { x: 0.30, y: 0.82, z: -0.10, shY: id === 'dumbbell-incline-curl' ? 0.88 : 1.38, shZ: id === 'bayesian-curl' ? 0.44 : -0.10 },
+      { x: 0.34, y: 1.05, z: 0.18, shY: id === 'dumbbell-incline-curl' ? 0.88 : 1.38, shZ: id === 'bayesian-curl' ? 0.44 : -0.10 },
+      { x: 0.21, y: 1.36, z: 0.10, shY: id === 'dumbbell-incline-curl' ? 0.88 : 1.38, shZ: id === 'bayesian-curl' ? 0.44 : -0.10 },
+    ], isBayes ? 24 : 0);
+    const stab = POSE_STABILIZERS[id](skin, 'male');
+    const xs = [];
+    for (let i = 0; i < skin.frames; i++) {
+      stab.pose(skin, i, { good: 1 });
+      xs.push(skin.pos('gripL')[0]);
+      if (isBayes) for (const v of skin.ends) assert.ok(Number.isFinite(v), 'NaN in bayesian ends');
+    }
+    assert.ok(Math.max(...xs) - Math.min(...xs) < 0.005, `${id} X wobbled: ${xs}`);
   }
 });
