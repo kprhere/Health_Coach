@@ -12,9 +12,9 @@
 // ============================================================
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CUSTOM_EXERCISES, buildArsenalLateralRaise, transformJoints } from './custom3dRigs.js';
+import { CUSTOM_EXERCISES, POSE_STABILIZERS, buildArsenalLateralRaise, transformJoints } from './custom3dRigs.js';
 
-export { CUSTOM_EXERCISES, buildArsenalLateralRaise, transformJoints };
+export { CUSTOM_EXERCISES, POSE_STABILIZERS, buildArsenalLateralRaise, transformJoints };
 
 export const DATA_BASES = [
   'https://cihataykas.github.io/talktofit-3d-exercises',
@@ -814,8 +814,10 @@ export class ExercisePlayer {
       group.add(mesh);
     });
     const turning = loadRigid.length ? group.children.slice(-loadRigid.length) : [];
-    const customRig = custom?.buildRig ? custom.buildRig(skin, sex) : null;
-    if (customRig) group.add(customRig.group);
+    const customRig = custom?.buildRig
+      ? custom.buildRig(skin, sex)
+      : (Object.hasOwn(POSE_STABILIZERS, id) ? POSE_STABILIZERS[id](skin, sex) : null);
+    if (customRig?.group) group.add(customRig.group);
     if (clip.header.water) group.add(surface(clip.header.water));
     if (clip.header.shadows && !clip.header.water && !custom?.skipShadows) group.add(floor(clip.header.shadows));
     this.scene.add(group);
@@ -1021,7 +1023,7 @@ export class ExercisePlayer {
     }
     parts.forEach((part, i) => stretch(part, skin.ends, 6 * i));
     rigid.forEach((part, i) => place(part, skin.places, 7 * i));
-    this.loaded.customRig?.update(skin);
+    this.loaded.customRig?.update?.(skin);
     this.options.onFrame?.(this.frame);
   }
 
