@@ -309,7 +309,7 @@ test('loadCatalog inherits muscles from baseId when omitted and preserves explic
   assert.deepEqual(arsenal.muscles.map((m) => m.name), ['Side Delts', 'Front Delts', 'Traps']);
 });
 
-test('life-fitness-bicep-curl strips bench/dumbbell, swings levers with curl, lifts stack, and allocates fresh materials', () => {
+test('life-fitness-bicep-curl strips bench/dumbbell, locks hands to a sagittal plane, lifts stack, keeps links compact, and allocates fresh materials', () => {
   const entry = CUSTOM_EXERCISES['life-fitness-bicep-curl'];
   assert.ok(entry);
   assert.equal(entry.baseId, 'seated-dumbbell-curl');
@@ -317,8 +317,28 @@ test('life-fitness-bicep-curl strips bench/dumbbell, swings levers with curl, li
   assert.equal(entry.skipPieces, true);
   assert.equal(entry.skipShadows, true);
 
-  const makeSkin = () => {
-    const names = ['pelvis', 'chest', 'head', 'gripL', 'gripR'];
+  const posesBySex = {
+    male: [
+      { x: 0.28, y: 0.42, z: -0.02 }, // bottom
+      { x: 0.36, y: 0.71, z: 0.29 },  // mid-up (raw dumbbell flare outward)
+      { x: 0.21, y: 0.99, z: 0.20 },  // top (raw dumbbell pull inward)
+      { x: 0.37, y: 0.55, z: 0.22 },  // mid-down (raw flare outward)
+    ],
+    female: [
+      { x: 0.23, y: 0.46, z: -0.03 }, // bottom
+      { x: 0.31, y: 0.71, z: 0.25 },  // mid-up (raw dumbbell flare outward)
+      { x: 0.22, y: 0.97, z: 0.17 },  // top (raw dumbbell pull inward)
+      { x: 0.34, y: 0.57, z: 0.18 },  // mid-down (raw flare outward)
+    ],
+  };
+
+  const makeSkin = (poses) => {
+    const names = [
+      'pelvis', 'chest', 'head',
+      'upperL', 'fore0L', 'fore1L', 'fore2L', 'gripL',
+      'upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR',
+    ];
+    const idx = (n) => names.indexOf(n);
     const now = new Float64Array(names.length * 12);
     const setPos = (i, x, y, z) => {
       const k = i * 12;
@@ -327,12 +347,23 @@ test('life-fitness-bicep-curl strips bench/dumbbell, swings levers with curl, li
     };
     return {
       joints: names.map((name) => ({ name })),
-      propJoints: [3, 4],
+      propJoints: [idx('gripL'), idx('gripR')],
       now,
-      setGrips(y, z) {
-        setPos(3, -0.26, y, z);
-        setPos(4, 0.26, y, z);
+      pose(frame, _weights, skipBend) {
+        now.fill(0);
+        const p = poses[frame % poses.length];
+        for (const side of [-1, 1]) {
+          const s = side < 0 ? 'L' : 'R';
+          setPos(idx(`upper${s}`), side * 0.20, 0.88, -0.07);
+          setPos(idx(`fore0${s}`), side * 0.23, 0.75, -0.05);
+          setPos(idx(`fore1${s}`), side * ((0.23 + p.x) / 2), (0.75 + p.y) / 2, (-0.05 + p.z) / 2);
+          setPos(idx(`fore2${s}`), side * p.x, p.y, p.z);
+          setPos(idx(`grip${s}`), side * p.x, p.y, p.z);
+        }
+        if (!skipBend) { this.bend(); this.shade(); }
       },
+      bend() {},
+      shade() {},
       hold(j, pos, quat) {
         const k = j * 12;
         pos.set(now[k + 3], now[k + 7], now[k + 11]);
@@ -342,37 +373,46 @@ test('life-fitness-bicep-curl strips bench/dumbbell, swings levers with curl, li
   };
 
   for (const sex of ['male', 'female']) {
-    const skin = makeSkin();
+    const poses = posesBySex[sex];
+    const skin = makeSkin(poses);
     const rigA = entry.buildRig(skin, sex);
     const rigB = entry.buildRig(skin, sex);
+    assert.equal(typeof rigA.pose, 'function', `${sex}: rig must expose pose() for plane lock`);
     const armL = rigA.group.getObjectByName('armPivotL');
     const armR = rigA.group.getObjectByName('armPivotR');
     const block = rigA.group.getObjectByName('weightStackBlock');
     const tower = rigA.group.getObjectByName('weightStackTower');
-    assert.ok(armL && armR && block && tower, `${sex}: missing key machine parts`);
+    const gripL = rigA.group.getObjectByName('gripHandleL');
+    const gripR = rigA.group.getObjectByName('gripHandleR');
+    const linkL = rigA.group.getObjectByName('linkTubeL');
+    const linkR = rigA.group.getObjectByName('linkTubeR');
+    assert.ok(armL && armR && block && tower && gripL && gripR && linkL && linkR, `${sex}: missing key machine parts`);
     assert.ok(tower.position.x < 0, `${sex}: weight stack tower must sit on viewer left (-X)`);
 
-    // Bottom of curl
-    skin.setGrips(0.45, -0.02);
-    rigA.update(skin);
-    const angLow = armL.rotation.x;
-    const stackLow = block.position.y;
+    const xsL = [];
+    const xsR = [];
+    const ys = [];
+    const angs = [];
+    const stacks = [];
+    for (let f = 0; f < poses.length; f++) {
+      rigA.pose(skin, f, { good: 1 });
+      rigA.update(skin);
+      xsL.push(gripL.position.x);
+      xsR.push(gripR.position.x);
+      ys.push(gripL.position.y);
+      angs.push(armL.rotation.x);
+      stacks.push(block.position.y);
+      assert.ok(Math.abs(armL.rotation.x - armR.rotation.x) < 1e-6, `${sex}: symmetric hands must produce symmetric arm angles`);
+      assert.ok(linkL.scale.y < 0.06 && linkR.scale.y < 0.06, `${sex} f${f}: linkTube should stay compact (got ${linkL.scale.y.toFixed(4)}/${linkR.scale.y.toFixed(4)})`);
+    }
 
-    // Mid curl (forearms forward)
-    skin.setGrips(0.71, 0.27);
-    rigA.update(skin);
-    const angMid = armL.rotation.x;
-    const stackMid = block.position.y;
-
-    // Top of curl
-    skin.setGrips(0.97, 0.19);
-    rigA.update(skin);
-    const angHigh = armL.rotation.x;
-    const stackHigh = block.position.y;
-
-    assert.ok(angLow > angMid && angMid > angHigh, `${sex}: lever arm must swing forward/up (${angLow} > ${angMid} > ${angHigh})`);
-    assert.ok(Math.abs(armL.rotation.x - armR.rotation.x) < 1e-6, `${sex}: symmetric hands must produce symmetric arm angles`);
-    assert.ok(stackMid > stackLow && stackHigh > stackMid, `${sex}: weight stack must rise monotonically (${stackLow} < ${stackMid} < ${stackHigh})`);
+    const spanL = Math.max(...xsL) - Math.min(...xsL);
+    const spanR = Math.max(...xsR) - Math.min(...xsR);
+    assert.ok(spanL < 0.005, `${sex}: gripL lateral X wobble must be locked (${spanL.toFixed(4)}m)`);
+    assert.ok(spanR < 0.005, `${sex}: gripR lateral X wobble must be locked (${spanR.toFixed(4)}m)`);
+    assert.ok(ys[1] > ys[0] && ys[2] > ys[1] && ys[3] < ys[2], `${sex}: curl vertical arc must be preserved`);
+    assert.ok(angs[0] > angs[1] && angs[1] > angs[2], `${sex}: lever arm must swing forward/up (${angs[0]} > ${angs[1]} > ${angs[2]})`);
+    assert.ok(stacks[1] > stacks[0] && stacks[2] > stacks[1], `${sex}: weight stack must rise monotonically (${stacks[0]} < ${stacks[1]} < ${stacks[2]})`);
 
     // Fresh material allocation per build (safe for ExercisePlayer.clear disposal)
     const matsA = new Set();

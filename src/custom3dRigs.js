@@ -1360,12 +1360,15 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
   const bronze = new THREE.MeshStandardMaterial({ color: 0x9c8868, roughness: 0.38, metalness: 0.55 });
 
   // Measured from real TalktoFit seated-dumbbell-curl (96 frames, facing +Z).
+  // Hands are locked onto a constant sagittal curl plane (targetGripX) so the
+  // machine moves as a rigid 1-DOF hinge with zero lateral wobble.
   // Viewer left (-X) = seated user's right side (weight stack tower position in photo).
-  const pivX = female ? 0.435 : 0.465;
+  const targetGripX = female ? 0.288 : 0.320;
+  const pivX = female ? 0.375 : 0.405;
   const pivY = female ? 0.768 : 0.752;
   const pivZ = female ? -0.058 : -0.050;
-  const armL = female ? 0.302 : 0.336;
-  const towerX = female ? -0.83 : -0.87;
+  const armL = female ? 0.308 : 0.340;
+  const towerX = female ? -0.76 : -0.79;
   const towerZ = -0.18;
   const towerW = 0.48;
   const towerD = 0.42;
@@ -1457,7 +1460,7 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
   addBox(group, 0.052, 0.18, 0.036, silver, 0, headPadY - 0.12, headFrontZ - headPadD - 0.018);
 
   // Compact angled side elbow/triceps pads flanking the mid-backrest
-  const elbowPadZ = female ? -0.170 : -0.208;
+  const elbowPadZ = female ? -0.172 : -0.208;
   const elbowPadY = female ? 0.785 : 0.775;
   const elbowPadX = female ? 0.242 : 0.268;
   for (const side of [-1, 1]) {
@@ -1480,10 +1483,10 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
   // Pulled slightly inward at z=-0.23 so black counterweight discs clear the yoke across full curl arc.
   const yokeCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-pivX + 0.02, pivY, pivZ),
-    new THREE.Vector3(-pivX + 0.09, pivY + 0.015, -0.23),
+    new THREE.Vector3(-pivX + 0.08, pivY + 0.015, -0.23),
     new THREE.Vector3(-0.18, pivY + 0.035, -0.305),
     new THREE.Vector3(0.18, pivY + 0.035, -0.305),
-    new THREE.Vector3(pivX - 0.09, pivY + 0.015, -0.23),
+    new THREE.Vector3(pivX - 0.08, pivY + 0.015, -0.23),
     new THREE.Vector3(pivX - 0.02, pivY, pivZ),
   ]);
   const yokeGeo = new THREE.TubeGeometry(yokeCurve, 32, 0.034, 14, false);
@@ -1620,23 +1623,34 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
 
     // Heavy-gauge brushed-silver link tube connecting lower bearing hub to outer end of pivoting grip
     const linkTube = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 14), silver);
+    linkTube.name = side < 0 ? 'linkTubeL' : 'linkTubeR';
     const linkJoint = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), silver);
     group.add(linkTube, linkJoint);
 
     // Pivoting horizontal black rubber grip with signature white inner end cap
     const gripGroup = new THREE.Group();
     gripGroup.name = side < 0 ? 'gripHandleL' : 'gripHandleR';
-    addCyl(gripGroup, 0.019, 0.132, rubber, 0, 0, 0, 0, Math.PI / 2, 16);
+    addCyl(gripGroup, 0.019, 0.104, rubber, 0, 0, 0, 0, Math.PI / 2, 16);
     // White/light-grey cap on inner end pointing toward center (x = 0)
-    addCyl(gripGroup, 0.020, 0.018, handleCap, -side * 0.072, 0, 0, 0, Math.PI / 2, 16);
+    addCyl(gripGroup, 0.020, 0.016, handleCap, -side * 0.057, 0, 0, 0, Math.PI / 2, 16);
     // Outer chrome collar connecting to the curved silver link tube
-    addCyl(gripGroup, 0.017, 0.020, pal.chrome, side * 0.070, 0, 0, 0, Math.PI / 2, 14);
+    addCyl(gripGroup, 0.017, 0.020, pal.chrome, side * 0.056, 0, 0, 0, Math.PI / 2, 14);
     group.add(gripGroup);
 
     return { side, px, armPivot, linkTube, linkJoint, gripGroup };
   });
 
   const joints = gripJoints(skin);
+  const armIdxL = ['upperL', 'fore0L', 'fore1L', 'fore2L', 'gripL']
+    .map((n) => jointIndex(skin, n, -1))
+    .filter((i) => i >= 0);
+  const armIdxR = ['upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR']
+    .map((n) => jointIndex(skin, n, -1))
+    .filter((i) => i >= 0);
+  let shL = new THREE.Vector3(female ? -0.135 : -0.182, female ? 0.984 : 0.976, female ? -0.082 : -0.090);
+  let shR = new THREE.Vector3(female ? 0.135 : 0.182, female ? 0.984 : 0.976, female ? -0.082 : -0.090);
+  let pivotsReady = false;
+  const planeRot = new THREE.Quaternion();
   const handPos = new THREE.Vector3();
   const outerEnd = new THREE.Vector3();
   const hubPos = new THREE.Vector3();
@@ -1655,6 +1669,37 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
   };
   setStackLevel(0);
 
+  const pose = (curSkin, frame, weights) => {
+    curSkin.pose(frame, weights, true);
+    if (!pivotsReady && curSkin.spans?.length) {
+      curSkin.bend();
+      shL = findJointPivot(curSkin, 'chest', 'upperL', shL);
+      shR = findJointPivot(curSkin, 'chest', 'upperR', shR);
+      pivotsReady = true;
+    }
+    const sides = [
+      [joints[0], armIdxL, shL, -targetGripX],
+      [joints[1], armIdxR, shR, targetGripX],
+    ];
+    for (const [joint, armIdx, sh, targetX] of sides) {
+      if (joint < 0 || !armIdx.length) continue;
+      curSkin.hold(joint, handPos, _qTmp);
+      _va.subVectors(handPos, sh);
+      const len = _va.length();
+      if (len <= 0.05) continue;
+      const dx = Math.max(-len * 0.92, Math.min(len * 0.92, targetX - sh.x));
+      const yz = Math.hypot(_va.y, _va.z);
+      if (yz <= 1e-4) continue;
+      const scaleYZ = Math.sqrt(Math.max(0, len * len - dx * dx)) / yz;
+      _vb.set(dx, _va.y * scaleYZ, _va.z * scaleYZ).divideScalar(len);
+      _va.divideScalar(len);
+      planeRot.setFromUnitVectors(_va, _vb);
+      transformJoints(curSkin, armIdx, sh, planeRot);
+    }
+    curSkin.bend();
+    curSkin.shade();
+  };
+
   const update = (curSkin) => {
     let sumY = 0;
     let cnt = 0;
@@ -1668,7 +1713,7 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
       hubPos.set(arm.px, pivY - armL * Math.cos(ang), pivZ + armL * Math.sin(ang));
       arm.gripGroup.position.copy(handPos);
       // Outer end of grip connects smoothly back to the swinging silver hub
-      outerEnd.set(handPos.x + arm.side * 0.072, handPos.y, handPos.z);
+      outerEnd.set(handPos.x + arm.side * 0.058, handPos.y, handPos.z);
       arm.linkJoint.position.copy(outerEnd);
       stretchMesh(arm.linkTube, hubPos, outerEnd);
     });
@@ -1680,12 +1725,13 @@ function buildLifeFitnessBicepCurl(skin, sex = 'male') {
 
   return {
     group,
+    pose,
     update,
     camera: {
-      center: [-0.20, 0.78, 0.04],
-      from: [0.46, 0.44, 2.48],
-      height: 1.98,
-      width: 2.38,
+      center: [-0.17, 0.78, 0.04],
+      from: [0.44, 0.44, 2.38],
+      height: 1.95,
+      width: 2.25,
     },
   };
 }
