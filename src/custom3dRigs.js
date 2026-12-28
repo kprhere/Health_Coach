@@ -61,6 +61,36 @@ function addCyl(parent, r, h, mat, x = 0, y = 0, z = 0, rx = 0, rz = 0, segs = 2
   return mesh;
 }
 
+function addRoundedPad(parent, w, h, d, radius, mat, x = 0, y = 0, z = 0, bevel = 0.014) {
+  const b = Math.min(bevel, d * 0.35, radius * 0.5);
+  const hw = Math.max(0.005, w / 2 - b);
+  const hh = Math.max(0.005, h / 2 - b);
+  const r = Math.min(radius, hw, hh);
+  const s = new THREE.Shape();
+  s.moveTo(-hw + r, -hh);
+  s.lineTo(hw - r, -hh);
+  s.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  s.lineTo(hw, hh - r);
+  s.quadraticCurveTo(hw, hh, hw - r, hh);
+  s.lineTo(-hw + r, hh);
+  s.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  s.lineTo(-hw, -hh + r);
+  s.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: Math.max(0.006, d - 2 * b),
+    bevelEnabled: b > 0,
+    bevelThickness: b,
+    bevelSize: b,
+    bevelSegments: 3,
+    curveSegments: 8,
+  });
+  geo.center();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
 function addPlate(parent, radius, thickness, mat, ringMat, x = 0, y = 0, z = 0, axis = 'x') {
   const plateGroup = new THREE.Group();
   plateGroup.position.set(x, y, z);
@@ -1312,7 +1342,355 @@ function buildStandingMachineShoulderPress(skin) {
   };
 }
 
-// ---- 15. Badminton Footwork (green court lines + racket) ----
+// ---- 15. Life Fitness Biceps Curl (Insignia upright seated selectorized curl) ----
+function buildLifeFitnessBicepCurl(skin, sex = 'male') {
+  const female = sex === 'female';
+  const group = new THREE.Group();
+  const pal = makePalette();
+
+  // Fresh Life Fitness Signature/Insignia materials per build so ExercisePlayer.clear() disposes cleanly.
+  const padSlate = new THREE.MeshStandardMaterial({ color: 0x596672, roughness: 0.72, metalness: 0.06 });
+  const seamDark = new THREE.MeshStandardMaterial({ color: 0x363e47, roughness: 0.78, metalness: 0.05 });
+  const silver = new THREE.MeshStandardMaterial({ color: 0xaeb5bc, roughness: 0.34, metalness: 0.42 });
+  const shroud = new THREE.MeshStandardMaterial({ color: 0x2d3136, roughness: 0.56, metalness: 0.16 });
+  const yellow = new THREE.MeshStandardMaterial({ color: 0xf2b31a, roughness: 0.36, metalness: 0.12 });
+  const handleCap = new THREE.MeshStandardMaterial({ color: 0xe6eaee, roughness: 0.42, metalness: 0.10 });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x1b1e23, roughness: 0.85, metalness: 0.04 });
+  const amber = new THREE.MeshStandardMaterial({ color: 0xd97724, roughness: 0.52, metalness: 0.12 });
+  const bronze = new THREE.MeshStandardMaterial({ color: 0x9c8868, roughness: 0.38, metalness: 0.55 });
+
+  // Measured from real TalktoFit seated-dumbbell-curl (96 frames, facing +Z).
+  // Viewer left (-X) = seated user's right side (weight stack tower position in photo).
+  const pivX = female ? 0.435 : 0.465;
+  const pivY = female ? 0.768 : 0.752;
+  const pivZ = female ? -0.058 : -0.050;
+  const armL = female ? 0.302 : 0.336;
+  const towerX = female ? -0.83 : -0.87;
+  const towerZ = -0.18;
+  const towerW = 0.48;
+  const towerD = 0.42;
+  const towerH = female ? 1.44 : 1.48;
+
+  // Floor base plates + connecting bridge beam to the weight stack tower
+  addRoundedPad(group, 0.38, 0.032, 0.44, 0.08, shroud, 0, 0.016, 0.01, 0.008);
+  addBox(group, Math.abs(towerX) - 0.16, 0.048, 0.12, silver, towerX / 2, 0.032, -0.22);
+  addBox(group, 0.10, 0.048, 0.34, silver, 0, 0.032, -0.10);
+
+  // Seat pedestal, twin numbered height drums & bright yellow height-adjustment lever
+  const seatPost = addBox(group, 0.088, 0.42, 0.095, shroud, 0, 0.21, -0.03);
+  seatPost.rotation.x = 0.14;
+  for (const side of [-1, 1]) {
+    addCyl(group, 0.044, 0.064, rubber, side * 0.062, 0.352, 0.145, 0, Math.PI / 2, 20);
+    addCyl(group, 0.046, 0.010, pal.chrome, side * 0.062, 0.352, 0.145, 0, Math.PI / 2, 20);
+  }
+  const lever = addRoundedPad(group, 0.092, 0.024, 0.072, 0.014, yellow, 0, 0.392, 0.172, 0.006);
+  lever.rotation.x = 0.28;
+
+  // Contoured grey-blue saddle seat (front lip stops cleanly behind shins at Z ~ 0.23)
+  const seatShape = new THREE.Shape();
+  seatShape.moveTo(-0.14, -0.17);
+  seatShape.quadraticCurveTo(0, -0.19, 0.14, -0.17);
+  seatShape.quadraticCurveTo(0.20, -0.12, 0.19, -0.02);
+  seatShape.quadraticCurveTo(0.18, 0.10, 0.09, 0.16);
+  seatShape.quadraticCurveTo(0, 0.19, -0.09, 0.16);
+  seatShape.quadraticCurveTo(-0.18, 0.10, -0.19, -0.02);
+  seatShape.quadraticCurveTo(-0.20, -0.12, -0.14, -0.17);
+  const seatGeo = new THREE.ExtrudeGeometry(seatShape, {
+    depth: 0.046,
+    bevelEnabled: true,
+    bevelThickness: 0.018,
+    bevelSize: 0.016,
+    bevelSegments: 3,
+    curveSegments: 10,
+  });
+  seatGeo.rotateX(Math.PI / 2);
+  seatGeo.center();
+  const seatPad = new THREE.Mesh(seatGeo, padSlate);
+  seatPad.position.set(0, 0.405, 0.025);
+  seatPad.rotation.x = -0.05;
+  group.add(seatPad);
+  addBox(group, 0.22, 0.024, 0.20, shroud, 0, 0.372, 0.015);
+
+  // Rear vertical spine supporting backrest & headrest
+  const spine = addBox(group, 0.072, 0.86, 0.076, silver, 0, 0.45, -0.255);
+  spine.rotation.x = female ? -0.03 : -0.06;
+
+  // Tapered grey-blue backrest (sits cleanly behind torso minZ across all 96 frames)
+  const backGroup = new THREE.Group();
+  backGroup.position.set(0, 0.55, female ? -0.164 : -0.168);
+  backGroup.rotation.x = female ? -0.03 : -0.07;
+  const backH = female ? 0.52 : 0.55;
+  const backShape = new THREE.Shape();
+  backShape.moveTo(-0.145, 0);
+  backShape.lineTo(0.145, 0);
+  backShape.quadraticCurveTo(0.175, 0.05, 0.168, 0.18);
+  backShape.quadraticCurveTo(0.155, 0.34, 0.115, 0.41);
+  backShape.lineTo(0.105, backH - 0.04);
+  backShape.quadraticCurveTo(0.10, backH, 0.055, backH);
+  backShape.lineTo(-0.055, backH);
+  backShape.quadraticCurveTo(-0.10, backH, -0.105, backH - 0.04);
+  backShape.lineTo(-0.115, 0.41);
+  backShape.quadraticCurveTo(-0.155, 0.34, -0.168, 0.18);
+  backShape.quadraticCurveTo(-0.175, 0.05, -0.145, 0);
+  const backGeo = new THREE.ExtrudeGeometry(backShape, {
+    depth: 0.042,
+    bevelEnabled: true,
+    bevelThickness: 0.014,
+    bevelSize: 0.014,
+    bevelSegments: 3,
+    curveSegments: 10,
+  });
+  backGeo.computeBoundingBox();
+  // Shift so front face sits at local z = -0.004 behind back surface.
+  backGeo.translate(0, 0, -backGeo.boundingBox.max.z - 0.004);
+  backGroup.add(new THREE.Mesh(backGeo, padSlate));
+  addBox(backGroup, 0.20, backH - 0.08, 0.022, seamDark, 0, backH / 2, -0.080);
+  group.add(backGroup);
+
+  // Separate rectangular rounded-corner headrest cushion
+  const headPadH = female ? 0.20 : 0.22;
+  const headPadW = female ? 0.23 : 0.25;
+  const headPadD = 0.066;
+  const headPadY = female ? 1.205 : 1.24;
+  const headFrontZ = female ? -0.146 : -0.156;
+  addRoundedPad(group, headPadW, headPadH, headPadD, 0.04, padSlate, 0, headPadY, headFrontZ - headPadD / 2, 0.014);
+  addBox(group, 0.052, 0.18, 0.036, silver, 0, headPadY - 0.12, headFrontZ - headPadD - 0.018);
+
+  // Compact angled side elbow/triceps pads flanking the mid-backrest
+  const elbowPadZ = female ? -0.170 : -0.208;
+  const elbowPadY = female ? 0.785 : 0.775;
+  const elbowPadX = female ? 0.242 : 0.268;
+  for (const side of [-1, 1]) {
+    const ep = new THREE.Group();
+    ep.position.set(side * elbowPadX, elbowPadY, elbowPadZ);
+    ep.rotation.y = side * -0.16;
+    ep.rotation.x = -0.06;
+    addRoundedPad(ep, 0.132, 0.165, 0.072, 0.035, padSlate, 0, 0, 0, 0.014);
+    addBox(ep, 0.09, 0.11, 0.024, seamDark, 0, 0, -0.042);
+    group.add(ep);
+    // Mounting bracket from pad back to overhead yoke
+    const bStart = new THREE.Vector3(side * elbowPadX, elbowPadY, elbowPadZ - 0.045);
+    const bEnd = new THREE.Vector3(side * (elbowPadX + 0.06), pivY + 0.015, -0.265);
+    const br = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1, 12), silver);
+    stretchMesh(br, bStart, bEnd);
+    group.add(br);
+  }
+
+  // Curved brushed-silver overhead rear yoke/arch connecting left & right pivot housings
+  // Pulled slightly inward at z=-0.23 so black counterweight discs clear the yoke across full curl arc.
+  const yokeCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-pivX + 0.02, pivY, pivZ),
+    new THREE.Vector3(-pivX + 0.09, pivY + 0.015, -0.23),
+    new THREE.Vector3(-0.18, pivY + 0.035, -0.305),
+    new THREE.Vector3(0.18, pivY + 0.035, -0.305),
+    new THREE.Vector3(pivX - 0.09, pivY + 0.015, -0.23),
+    new THREE.Vector3(pivX - 0.02, pivY, pivZ),
+  ]);
+  const yokeGeo = new THREE.TubeGeometry(yokeCurve, 32, 0.034, 14, false);
+  group.add(new THREE.Mesh(yokeGeo, silver));
+  // Short central cross-brace tying spine to yoke
+  addBox(group, 0.10, 0.075, 0.085, silver, 0, pivY + 0.032, -0.285);
+  // Structural bridge from yoke (-X) to inner edge of the weight stack tower
+  const towerInnerX = towerX + towerW / 2;
+  const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1, 14), silver);
+  stretchMesh(
+    bridge,
+    new THREE.Vector3(-pivX + 0.03, pivY + 0.015, -0.22),
+    new THREE.Vector3(towerInnerX + 0.02, pivY + 0.02, towerZ),
+  );
+  group.add(bridge);
+  // Hidden-profile cable running from tower cam to pivot cam
+  const cableLink = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 1, 8), pal.cable);
+  stretchMesh(
+    cableLink,
+    new THREE.Vector3(-pivX + 0.01, pivY + 0.04, -0.10),
+    new THREE.Vector3(towerInnerX + 0.01, pivY + 0.06, towerZ + 0.04),
+  );
+  group.add(cableLink);
+
+  // Dark-charcoal shrouded selectorized weight stack tower on viewer's left (-X)
+  const tower = new THREE.Group();
+  tower.name = 'weightStackTower';
+  tower.position.set(towerX, 0, towerZ);
+
+  // Base plinth & curved overhanging dark top cap
+  addRoundedPad(tower, towerW + 0.03, 0.06, towerD + 0.03, 0.06, rubber, 0, 0.03, 0, 0.010);
+  addRoundedPad(tower, towerW + 0.04, 0.078, towerD + 0.04, 0.08, shroud, 0, towerH + 0.02, 0, 0.016);
+
+  // Outer brushed-silver arched side pillars framing the dark shroud
+  for (const side of [-1, 1]) {
+    addRoundedPad(tower, 0.056, towerH, towerD + 0.01, 0.03, silver, side * (towerW / 2 - 0.022), towerH / 2 + 0.01, 0, 0.010);
+  }
+  // Rear shroud wall + inner recessed backing behind the front slot
+  addBox(tower, towerW - 0.06, towerH - 0.04, 0.04, shroud, 0, towerH / 2 + 0.01, -towerD / 2 + 0.03);
+  addBox(tower, towerW - 0.08, towerH - 0.08, towerD - 0.14, rubber, 0, towerH / 2, -0.04);
+
+  // Front matte charcoal shroud split around the center vertical recessed slot
+  const slotW = 0.078;
+  const frontPanelW = (towerW - 0.10 - slotW) / 2;
+  const frontPanelZ = towerD / 2 - 0.018;
+  for (const side of [-1, 1]) {
+    addRoundedPad(
+      tower,
+      frontPanelW,
+      towerH - 0.06,
+      0.044,
+      0.018,
+      shroud,
+      side * (slotW / 2 + frontPanelW / 2),
+      towerH / 2 + 0.01,
+      frontPanelZ,
+      0.008,
+    );
+  }
+
+  // Slot inner chrome guide rods (recessed behind resting plate faces) + bottom resting weight plates
+  const slotZ = frontPanelZ - 0.048;
+  for (const rx of [-0.022, 0.022]) {
+    addCyl(tower, 0.007, towerH - 0.14, pal.chrome, rx, towerH / 2, slotZ - 0.022, 0, 0, 12);
+  }
+  addBox(tower, 0.068, 0.44, 0.068, pal.dark, 0, 0.28, slotZ);
+  for (let py = 0.12; py <= 0.48; py += 0.055) {
+    addBox(tower, 0.070, 0.006, 0.070, seamDark, 0, py, slotZ);
+  }
+
+  // Moving weight stack block + yellow increment dial + yellow selector pin
+  const stackBaseY = 0.62;
+  const stackMaxRise = 0.30;
+  const stackBlock = new THREE.Group();
+  stackBlock.name = 'weightStackBlock';
+  stackBlock.position.set(0, stackBaseY, slotZ);
+  addBox(stackBlock, 0.068, 0.22, 0.072, pal.charcoal, 0, -0.01, 0);
+  for (const py of [-0.09, -0.045, 0, 0.045]) {
+    addBox(stackBlock, 0.070, 0.006, 0.074, seamDark, 0, py, 0);
+  }
+  addBox(stackBlock, 0.070, 0.012, 0.076, pal.chrome, 0, 0.10, 0);
+  // Signature yellow round increment dial & yellow selector pin protruding cleanly past the front shroud slot
+  addCyl(stackBlock, 0.025, 0.026, yellow, 0, 0.058, 0.072, Math.PI / 2, 0, 18);
+  addCyl(stackBlock, 0.007, 0.030, rubber, 0, 0.058, 0.075, Math.PI / 2, 0, 12);
+  addBox(stackBlock, 0.020, 0.020, 0.028, rubber, 0, -0.024, 0.048);
+  addCyl(stackBlock, 0.012, 0.048, yellow, 0, -0.024, 0.078, Math.PI / 2, 0, 14);
+  tower.add(stackBlock);
+
+  const belt = addBox(tower, 0.024, 1, 0.008, rubber, 0, towerH * 0.72, slotZ + 0.006);
+
+  // Upper front placard area: LF center badge + left anatomy placard + right instruction card + lower warning sticker
+  const placardY = towerH - 0.16;
+  const badgeZ = frontPanelZ + 0.026;
+  addCyl(tower, 0.036, 0.012, pal.chrome, 0, placardY + 0.03, badgeZ, Math.PI / 2, 0, 22);
+  addCyl(tower, 0.030, 0.014, rubber, 0, placardY + 0.03, badgeZ + 0.001, Math.PI / 2, 0, 22);
+  addBox(tower, 0.032, 0.008, 0.016, pal.chrome, 0, placardY + 0.03, badgeZ + 0.002);
+  // Left BICEPS CURL placard with subtle amber biceps cue
+  addBox(tower, 0.128, 0.175, 0.008, rubber, -(slotW / 2 + frontPanelW / 2), placardY, badgeZ);
+  addBox(tower, 0.105, 0.012, 0.010, pal.chrome, -(slotW / 2 + frontPanelW / 2), placardY - 0.062, badgeZ + 0.002);
+  addCyl(tower, 0.024, 0.010, amber, -(slotW / 2 + frontPanelW / 2) - 0.026, placardY + 0.015, badgeZ + 0.002, Math.PI / 2, 0, 14);
+  addCyl(tower, 0.024, 0.010, amber, -(slotW / 2 + frontPanelW / 2) + 0.026, placardY + 0.015, badgeZ + 0.002, Math.PI / 2, 0, 14);
+  addBox(tower, 0.044, 0.072, 0.010, pal.charcoal, -(slotW / 2 + frontPanelW / 2), placardY + 0.008, badgeZ + 0.002);
+  // Right diagram card
+  addBox(tower, 0.128, 0.175, 0.008, rubber, slotW / 2 + frontPanelW / 2, placardY, badgeZ);
+  addBox(tower, 0.095, 0.012, 0.010, pal.chrome, slotW / 2 + frontPanelW / 2, placardY + 0.058, badgeZ + 0.002);
+  addBox(tower, 0.085, 0.080, 0.010, pal.charcoal, slotW / 2 + frontPanelW / 2, placardY - 0.012, badgeZ + 0.002);
+  // Subtle lower-left safety sticker bar on outer silver edge
+  addBox(tower, 0.036, 0.090, 0.006, amber, -towerW / 2 + 0.022, 0.19, towerD / 2 + 0.012);
+  group.add(tower);
+
+  // Two independent swinging brushed-silver lever arms, black counterweight discs & pivoting grips
+  const arms = [-1, 1].map((side) => {
+    const px = side * pivX;
+    // Stationary outer pivot bearing housing + inner black cam wheel
+    addCyl(group, 0.052, 0.092, silver, px, pivY, pivZ, 0, Math.PI / 2, 22);
+    addCyl(group, 0.030, 0.104, bronze, px, pivY, pivZ, 0, Math.PI / 2, 18);
+    addCyl(group, 0.056, 0.018, rubber, px - side * 0.042, pivY, pivZ, 0, Math.PI / 2, 20);
+
+    const armPivot = new THREE.Group();
+    armPivot.name = side < 0 ? 'armPivotL' : 'armPivotR';
+    armPivot.position.set(px, pivY, pivZ);
+
+    // Black flat stalk + circular counterweight disc rising above the pivot (swings back naturally on curl)
+    const stalk = addBox(armPivot, 0.018, 0.185, 0.042, rubber, 0, 0.092, 0.022);
+    stalk.rotation.x = 0.22;
+    addCyl(armPivot, 0.068, 0.022, rubber, 0, 0.192, 0.046, 0, Math.PI / 2, 24);
+    addCyl(armPivot, 0.018, 0.026, pal.chrome, 0, 0.192, 0.046, 0, Math.PI / 2, 14);
+
+    // Brushed-silver main swinging lever arm + lower bearing collar
+    addCyl(armPivot, 0.022, armL, silver, 0, -armL / 2, 0, 0, 0, 16);
+    addCyl(armPivot, 0.028, 0.056, silver, 0, -armL, 0, 0, Math.PI / 2, 16);
+    addCyl(armPivot, 0.017, 0.064, bronze, 0, -armL, 0, 0, Math.PI / 2, 14);
+    group.add(armPivot);
+
+    // Heavy-gauge brushed-silver link tube connecting lower bearing hub to outer end of pivoting grip
+    const linkTube = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 14), silver);
+    const linkJoint = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), silver);
+    group.add(linkTube, linkJoint);
+
+    // Pivoting horizontal black rubber grip with signature white inner end cap
+    const gripGroup = new THREE.Group();
+    gripGroup.name = side < 0 ? 'gripHandleL' : 'gripHandleR';
+    addCyl(gripGroup, 0.019, 0.132, rubber, 0, 0, 0, 0, Math.PI / 2, 16);
+    // White/light-grey cap on inner end pointing toward center (x = 0)
+    addCyl(gripGroup, 0.020, 0.018, handleCap, -side * 0.072, 0, 0, 0, Math.PI / 2, 16);
+    // Outer chrome collar connecting to the curved silver link tube
+    addCyl(gripGroup, 0.017, 0.020, pal.chrome, side * 0.070, 0, 0, 0, Math.PI / 2, 14);
+    group.add(gripGroup);
+
+    return { side, px, armPivot, linkTube, linkJoint, gripGroup };
+  });
+
+  const joints = gripJoints(skin);
+  const handPos = new THREE.Vector3();
+  const outerEnd = new THREE.Vector3();
+  const hubPos = new THREE.Vector3();
+  const minGripY = female ? 0.455 : 0.420;
+  const maxGripY = female ? 0.966 : 0.995;
+
+  const setStackLevel = (norm) => {
+    const n = Math.max(0, Math.min(1, norm));
+    const y = stackBaseY + n * stackMaxRise;
+    stackBlock.position.y = y;
+    const top = towerH - 0.05;
+    const bot = y + 0.09;
+    const len = Math.max(0.04, top - bot);
+    belt.scale.y = len;
+    belt.position.y = (top + bot) / 2;
+  };
+  setStackLevel(0);
+
+  const update = (curSkin) => {
+    let sumY = 0;
+    let cnt = 0;
+    arms.forEach((arm, idx) => {
+      if (joints[idx] < 0) return;
+      curSkin.hold(joints[idx], handPos, _qTmp);
+      sumY += handPos.y;
+      cnt++;
+      const ang = Math.atan2(handPos.z - pivZ, pivY - handPos.y);
+      arm.armPivot.rotation.x = -ang;
+      hubPos.set(arm.px, pivY - armL * Math.cos(ang), pivZ + armL * Math.sin(ang));
+      arm.gripGroup.position.copy(handPos);
+      // Outer end of grip connects smoothly back to the swinging silver hub
+      outerEnd.set(handPos.x + arm.side * 0.072, handPos.y, handPos.z);
+      arm.linkJoint.position.copy(outerEnd);
+      stretchMesh(arm.linkTube, hubPos, outerEnd);
+    });
+    if (cnt > 0) {
+      const avgY = sumY / cnt;
+      setStackLevel((avgY - minGripY) / Math.max(0.05, maxGripY - minGripY));
+    }
+  };
+
+  return {
+    group,
+    update,
+    camera: {
+      center: [-0.20, 0.78, 0.04],
+      from: [0.46, 0.44, 2.48],
+      height: 1.98,
+      width: 2.38,
+    },
+  };
+}
+
+// ---- 16. Badminton Footwork (green court lines + racket) ----
 function buildBadmintonFootwork(skin) {
   const group = new THREE.Group();
   const pal = makePalette();
@@ -1496,6 +1874,15 @@ export const CUSTOM_EXERCISES = {
     baseId: 'standing-dumbbell-overhead-press',
     skipProp: true,
     buildRig: buildStandingMachineShoulderPress,
+  },
+  'life-fitness-bicep-curl': {
+    id: 'life-fitness-bicep-curl',
+    name: 'Life Fitness Bicep Curl',
+    baseId: 'seated-dumbbell-curl',
+    skipProp: true,
+    skipPieces: true,
+    skipShadows: true,
+    buildRig: buildLifeFitnessBicepCurl,
   },
   'badminton-footwork': {
     id: 'badminton-footwork',

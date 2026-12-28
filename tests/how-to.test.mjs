@@ -145,6 +145,7 @@ test('DEMO_3D maps all 127+ valid exercises (leaving only match-play unmapped)',
     'Knee Tucks': 'knee-tucks',
     'Rainbows': 'rainbows',
     'Body Builder Standing Press': 'standing-machine-shoulder-press',
+    'Life Fitness Bicep Curl': 'life-fitness-bicep-curl',
     'Footwork Drill': 'badminton-footwork',
   };
   for (const [name, slug] of Object.entries(expected)) {

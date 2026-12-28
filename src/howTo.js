@@ -699,10 +699,11 @@ export const HOW_TO = {
     'Lower slowly through your full range, keeping your hips on the pad.',
     'Press back up without bouncing or locking your knees. Set the safety when you finish.',
   ]),
-  'Life Fitness Bicep Curl': H('Set the seat so your upper arms rest flat on the pad and your elbows line up with the machine pivot.', [
-    'Hold the handles with palms up and keep your elbows on the pad.',
-    'Curl up and squeeze at the top.',
-    'Lower slowly until your arms are nearly straight.',
+  'Life Fitness Bicep Curl': H('Set the yellow pin and increment dial on the weight stack. Use the yellow lever under the seat so your back rests against the pad and your elbows line up with the machine pivots against the side arm pads.', [
+    'Sit upright with your head back and feet flat on the floor.',
+    'Take the handles with palms up and keep the backs of your arms pressed softly against the side pads.',
+    'Curl both handles up in a smooth arc and squeeze your biceps at the top.',
+    'Lower slowly under control until your arms are nearly straight.',
   ]),
   'Life Fitness Leg Press': H('Set the seat so your knees start bent at about 90 degrees. Feet shoulder-width, back and hips flat on the pad.', [
     'Push through the middle of your feet until your legs are nearly straight.',
@@ -829,7 +830,6 @@ export const DEMO_3D = {
   'Life Fitness Torso Rotation': 'selectorized-torso-rotation-machine',
   'Life Fitness Back Extension': 'machine-back-extension',
   'Arsenal Standing Lateral Raise': 'arsenal-standing-lateral-raise',
-  'Life Fitness Bicep Curl': 'machine-preacher-curl',
   'Life Fitness Leg Press': 'machine-horizontal-leg-press',
   // Newly mapped upstream TalktoFit 3D clips
   'Arsenal Squat': 'pendulum-squat-v-squat',
@@ -855,6 +855,7 @@ export const DEMO_3D = {
   'Knee Tucks': 'knee-tucks',
   'Rainbows': 'rainbows',
   'Body Builder Standing Press': 'standing-machine-shoulder-press',
+  'Life Fitness Bicep Curl': 'life-fitness-bicep-curl',
   'Footwork Drill': 'badminton-footwork',
 };
 
