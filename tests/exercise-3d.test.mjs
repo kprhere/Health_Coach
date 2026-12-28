@@ -309,6 +309,82 @@ test('loadCatalog inherits muscles from baseId when omitted and preserves explic
   assert.deepEqual(arsenal.muscles.map((m) => m.name), ['Side Delts', 'Front Delts', 'Traps']);
 });
 
+test('life-fitness-bicep-curl strips bench/dumbbell, swings levers with curl, lifts stack, and allocates fresh materials', () => {
+  const entry = CUSTOM_EXERCISES['life-fitness-bicep-curl'];
+  assert.ok(entry);
+  assert.equal(entry.baseId, 'seated-dumbbell-curl');
+  assert.equal(entry.skipProp, true);
+  assert.equal(entry.skipPieces, true);
+  assert.equal(entry.skipShadows, true);
+
+  const makeSkin = () => {
+    const names = ['pelvis', 'chest', 'head', 'gripL', 'gripR'];
+    const now = new Float64Array(names.length * 12);
+    const setPos = (i, x, y, z) => {
+      const k = i * 12;
+      now[k] = 1; now[k + 5] = 1; now[k + 10] = 1;
+      now[k + 3] = x; now[k + 7] = y; now[k + 11] = z;
+    };
+    return {
+      joints: names.map((name) => ({ name })),
+      propJoints: [3, 4],
+      now,
+      setGrips(y, z) {
+        setPos(3, -0.26, y, z);
+        setPos(4, 0.26, y, z);
+      },
+      hold(j, pos, quat) {
+        const k = j * 12;
+        pos.set(now[k + 3], now[k + 7], now[k + 11]);
+        quat.identity();
+      },
+    };
+  };
+
+  for (const sex of ['male', 'female']) {
+    const skin = makeSkin();
+    const rigA = entry.buildRig(skin, sex);
+    const rigB = entry.buildRig(skin, sex);
+    const armL = rigA.group.getObjectByName('armPivotL');
+    const armR = rigA.group.getObjectByName('armPivotR');
+    const block = rigA.group.getObjectByName('weightStackBlock');
+    const tower = rigA.group.getObjectByName('weightStackTower');
+    assert.ok(armL && armR && block && tower, `${sex}: missing key machine parts`);
+    assert.ok(tower.position.x < 0, `${sex}: weight stack tower must sit on viewer left (-X)`);
+
+    // Bottom of curl
+    skin.setGrips(0.45, -0.02);
+    rigA.update(skin);
+    const angLow = armL.rotation.x;
+    const stackLow = block.position.y;
+
+    // Mid curl (forearms forward)
+    skin.setGrips(0.71, 0.27);
+    rigA.update(skin);
+    const angMid = armL.rotation.x;
+    const stackMid = block.position.y;
+
+    // Top of curl
+    skin.setGrips(0.97, 0.19);
+    rigA.update(skin);
+    const angHigh = armL.rotation.x;
+    const stackHigh = block.position.y;
+
+    assert.ok(angLow > angMid && angMid > angHigh, `${sex}: lever arm must swing forward/up (${angLow} > ${angMid} > ${angHigh})`);
+    assert.ok(Math.abs(armL.rotation.x - armR.rotation.x) < 1e-6, `${sex}: symmetric hands must produce symmetric arm angles`);
+    assert.ok(stackMid > stackLow && stackHigh > stackMid, `${sex}: weight stack must rise monotonically (${stackLow} < ${stackMid} < ${stackHigh})`);
+
+    // Fresh material allocation per build (safe for ExercisePlayer.clear disposal)
+    const matsA = new Set();
+    rigA.group.traverse((obj) => { if (obj.isMesh && obj.material) matsA.add(obj.material); });
+    const matsB = new Set();
+    rigB.group.traverse((obj) => { if (obj.isMesh && obj.material) matsB.add(obj.material); });
+    for (const m of matsA) {
+      assert.equal(matsB.has(m), false, `${sex}: material reused across builds`);
+    }
+  }
+});
+
 test('every CUSTOM_EXERCISES rig builds and updates cleanly for male and female', () => {
   const jointNames = [
     'pelvis', 'chest', 'head',
@@ -316,7 +392,7 @@ test('every CUSTOM_EXERCISES rig builds and updates cleanly for male and female'
     'thighR', 'shinR', 'footR', 'upperR', 'fore0R', 'fore1R', 'fore2R', 'gripR',
   ];
   const slugs = Object.keys(CUSTOM_EXERCISES);
-  assert.equal(slugs.length, 16, `expected 16 custom exercises, got ${slugs.length}: ${slugs.join(', ')}`);
+  assert.equal(slugs.length, 17, `expected 17 custom exercises, got ${slugs.length}: ${slugs.join(', ')}`);
 
   for (const id of slugs) {
     const entry = CUSTOM_EXERCISES[id];
