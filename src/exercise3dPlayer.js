@@ -169,6 +169,47 @@ function awaitWithSignal(promise, signal) {
   });
 }
 
+function decodeSkinPixels(img, maxSize = 1024) {
+  if (typeof document === 'undefined') return null;
+  const nw = img.naturalWidth;
+  const nh = img.naturalHeight;
+  if (!nw || !nh) throw new Error('Skin texture has zero dimensions');
+  const w = Math.min(maxSize, nw);
+  const h = Math.min(maxSize, nh);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(img, 0, 0, w, h);
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const bytes = imageData.data;
+    // Sample a 4x4 interior 2D grid so black atlas padding on x=0 never causes false rejections.
+    let hasLight = false;
+    for (let gy = 1; gy <= 4 && !hasLight; gy++) {
+      const y = Math.min(h - 1, Math.floor((gy * h) / 5));
+      for (let gx = 1; gx <= 4; gx++) {
+        const x = Math.min(w - 1, Math.floor((gx * w) / 5));
+        const i = (y * w + x) * 4;
+        if (bytes[i] > 0 || bytes[i + 1] > 0 || bytes[i + 2] > 0) {
+          hasLight = true;
+          break;
+        }
+      }
+    }
+    if (!hasLight) throw new Error('Skin texture decoded as empty black pixels');
+    return {
+      data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      width: w,
+      height: h,
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 export class Library {
   constructor(bases = DATA_BASES) {
     this.bases = Array.isArray(bases) ? bases : [bases];
@@ -219,20 +260,24 @@ export class Library {
     if (!imgPromise) {
       imgPromise = this.skinBlob(sex).then(async (blob) => {
         const blobUrl = URL.createObjectURL(blob);
+        let keepUrl = false;
         try {
           const img = new Image();
-          img.decoding = 'async';
-          img.src = blobUrl;
-          if (typeof img.decode === 'function') await img.decode();
-          else {
-            await new Promise((resolve, reject) => {
-              img.onload = resolve;
-              img.onerror = () => reject(new Error(`Failed to decode ${sex} skin texture`));
-            });
-          }
+          img.decoding = 'sync';
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = () => reject(new Error(`Failed to decode ${sex} skin texture`));
+            img.src = blobUrl;
+          });
+          if (typeof img.decode === 'function') await img.decode().catch(() => {});
+          // Extract RGBA pixels while blobUrl is still alive so iOS Safari / WebKit
+          // never uploads a revoked/black image asynchronously during texImage2D.
+          const pixels = decodeSkinPixels(img);
+          if (pixels) return pixels;
+          keepUrl = true;
           return img;
         } finally {
-          URL.revokeObjectURL(blobUrl);
+          if (!keepUrl) URL.revokeObjectURL(blobUrl);
         }
       });
       imgPromise.catch(() => { if (this.skinImages.get(sex) === imgPromise) this.skinImages.delete(sex); });
@@ -759,8 +804,9 @@ export class ExercisePlayer {
     if (isPromiseOpacity) opacity.catch(() => {});
 
     const custom = Object.hasOwn(CUSTOM_EXERCISES, id) ? CUSTOM_EXERCISES[id] : null;
-    // Start skin texture fetch/decode in parallel with clip fetch.
-    const texturePromise = this.texture(sex);
+    // Start skin texture fetch/decode in parallel with clip fetch; never let a
+    // skin decode failure break or black out the 3D scene.
+    const texturePromise = this.texture(sex).catch(() => null);
     const clip = await this.library.clip(custom ? custom.baseId : id, sex, request.signal);
     const { rig, prop, stationary, pieces = [], rigid = [] } = clip.header;
     const loadProp = prop && !custom?.skipProp;
@@ -936,27 +982,44 @@ export class ExercisePlayer {
   texture(sex) {
     let skin = this.skins.get(sex);
     if (!skin) {
-      skin = this.library.skinImage(sex).then((img) => {
-        const texture = new THREE.Texture(img);
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.flipY = false;
-        texture.needsUpdate = true;
-        texture.anisotropy = 4;
+      skin = this.library.skinImage(sex).then((asset) => {
+        if (this.disposed) return null;
+        let texture;
+        if (asset && asset.data && asset.width && asset.height) {
+          texture = new THREE.DataTexture(asset.data, asset.width, asset.height, THREE.RGBAFormat);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.flipY = false;
+          texture.generateMipmaps = true;
+          texture.minFilter = THREE.LinearMipmapLinearFilter;
+          texture.magFilter = THREE.LinearFilter;
+          texture.wrapS = THREE.ClampToEdgeWrapping;
+          texture.wrapT = THREE.ClampToEdgeWrapping;
+          texture.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+          texture.needsUpdate = true;
+        } else {
+          texture = new THREE.Texture(asset);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.flipY = false;
+          texture.needsUpdate = true;
+          texture.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+        }
         return texture;
       });
-      skin.catch(() => this.skins.delete(sex));
+      skin.catch(() => { if (this.skins.get(sex) === skin) this.skins.delete(sex); });
       this.skins.set(sex, skin);
     }
     return skin;
   }
 
   skinMaterial(map) {
+    const nextMap = map || null;
     if (this._skinMat) {
-      this._skinMat.map = map;
-      this._skinMat.needsUpdate = true;
+      const toggleMap = Boolean(this._skinMat.map) !== Boolean(nextMap);
+      this._skinMat.map = nextMap;
+      if (toggleMap) this._skinMat.needsUpdate = true;
       return this._skinMat;
     }
-    const material = new THREE.MeshStandardMaterial({ map, color: 0xcad5e1, roughness: 0.6, side: THREE.DoubleSide });
+    const material = new THREE.MeshStandardMaterial({ map: nextMap, color: 0xcad5e1, roughness: 0.6, side: THREE.DoubleSide });
     material.onBeforeCompile = (shader) => {
       for (const [name, uniform] of Object.entries(this.paint)) shader.uniforms[`paint_${name}`] = uniform;
       shader.vertexShader = shader.vertexShader
@@ -1170,6 +1233,14 @@ function makeCanvas(width, height) {
 
 export function acquireSharedPlayer(hostEl, options = {}) {
   if (sharedStage && !sharedStage.inUse) {
+    const gl = sharedStage.player.renderer?.getContext?.();
+    if (gl?.isContextLost?.()) {
+      try { sharedStage.player.dispose(); } catch {}
+      sharedStage.canvas.remove();
+      sharedStage = null;
+    }
+  }
+  if (sharedStage && !sharedStage.inUse) {
     sharedStage.inUse = true;
     sharedStage.player.options.onMuscle = options.onMuscle ?? null;
     sharedStage.canvas.style.width = '';
@@ -1230,7 +1301,7 @@ export function prefetchExercise3d(
 export async function prewarm3d({
   slugs = [],
   sex = 'male',
-  warmWebGL = true,
+  warmWebGL = false, // eslint-disable-line no-unused-vars -- kept for API compatibility; never create detached WebGL canvases (iOS Safari blacks out textures)
   library = defaultLibrary,
   connection = globalThis.navigator?.connection,
 } = {}) {
@@ -1250,7 +1321,7 @@ export async function prewarm3d({
   }
   if (!unique.length) return;
 
-  const catalogTask = loadCatalog().catch(() => null);
+  loadCatalog().catch(() => null);
   const skinTask = typeof Image === 'function' ? library.skinImage(sex).catch(() => null) : Promise.resolve(null);
   library.rig(`body-grip-${sex}`).catch(() => {});
 
@@ -1264,39 +1335,7 @@ export async function prewarm3d({
       await library.prefetchExercise(unique[i], sex);
     }
   };
-  const workers = Promise.all([firstTask, worker(), worker()]);
-
-  if (warmWebGL && !sharedStage && typeof document !== 'undefined') {
-    try {
-      await Promise.all([firstTask, skinTask]);
-      const testCanvas = document.createElement('canvas');
-      const probeGL = testCanvas.getContext('webgl2') || testCanvas.getContext('webgl');
-      const hasGL = Boolean(probeGL);
-      probeGL?.getExtension?.('WEBGL_lose_context')?.loseContext();
-      if (hasGL && !sharedStage) {
-        const canvas = makeCanvas(360, 280);
-        const player = new ExercisePlayer(canvas, { library });
-        sharedStage = { canvas, player, inUse: false };
-        const cat = await catalogTask;
-        const shares = (cat?.get(unique[0])?.muscles || []).map((m) => m.share);
-        if (sharedStage?.player === player && !sharedStage.inUse && !player.disposed) {
-          const loaded = await player.load(unique[0], sex, shares);
-          if (loaded && sharedStage?.player === player && !sharedStage.inUse && !player.disposed) {
-            player.running = false;
-            if (player.raf) {
-              cancelAnimationFrame(player.raf);
-              player.raf = 0;
-            }
-            player.last = 0;
-            player.renderer.render(player.scene, player.camera);
-          }
-        }
-      }
-    } catch {
-      // Ignore WebGL warm errors (e.g. restricted browsers/headless).
-    }
-  }
-  await workers;
+  await Promise.all([firstTask, skinTask, worker(), worker()]);
 }
 
 function equipment(asset) {

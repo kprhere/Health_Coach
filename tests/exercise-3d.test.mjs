@@ -1123,3 +1123,141 @@ test('POSE_STABILIZERS eliminates lateral wobble and updates skin.ends safely on
     assert.ok(Math.max(...xs) - Math.min(...xs) < 0.005, `${id} X wobbled: ${xs}`);
   }
 });
+
+test('Library.skinImage extracts RGBA pixels before revoking blobUrl and rejects all-black decode', async () => {
+  const origFetch = globalThis.fetch;
+  const origDoc = globalThis.document;
+  const origImage = globalThis.Image;
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+
+  const events = [];
+  let pixelFill = 210;
+  let blackLeftEdge = false;
+  let imgW = 4;
+  let imgH = 4;
+  let canvasCount = 0;
+
+  globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]), {
+    status: 200,
+    headers: { 'content-type': 'image/jpeg' },
+  });
+  URL.createObjectURL = () => 'blob:test-skin';
+  URL.revokeObjectURL = (u) => events.push(`revoke:${u}`);
+  globalThis.Image = class FakeImage {
+    constructor() {
+      this.naturalWidth = imgW;
+      this.naturalHeight = imgH;
+      this.decoding = '';
+    }
+    set src(v) {
+      this._src = v;
+      events.push(`src:${v}`);
+      queueMicrotask(() => this.onload?.());
+    }
+    async decode() {
+      events.push('decode');
+    }
+  };
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      canvasCount += 1;
+      return {
+        width: 0,
+        height: 0,
+        getContext(kind) {
+          assert.equal(kind, '2d');
+          return {
+            drawImage() { events.push('drawImage'); },
+            getImageData(_x, _y, w, h) {
+              events.push('getImageData');
+              const data = new Uint8ClampedArray(w * h * 4);
+              for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                  const i = (y * w + x) * 4;
+                  const val = blackLeftEdge && x === 0 ? 0 : pixelFill;
+                  data[i] = val;
+                  data[i + 1] = val;
+                  data[i + 2] = val;
+                  data[i + 3] = 255;
+                }
+              }
+              return { data };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  try {
+    const lib = new Library(['https://test.local/3d']);
+    const asset = await lib.skinImage('male');
+    assert.equal(asset.width, 4);
+    assert.equal(asset.height, 4);
+    assert.ok(asset.data instanceof Uint8Array);
+    assert.equal(asset.data[0], 210);
+    const drawIdx = events.indexOf('drawImage');
+    const getIdx = events.indexOf('getImageData');
+    const revIdx = events.indexOf('revoke:blob:test-skin');
+    assert.ok(drawIdx >= 0 && getIdx > drawIdx && revIdx > getIdx, `expected drawImage -> getImageData -> revoke, got ${events.join(', ')}`);
+
+    // Power-of-two image with black x=0 border and bright interior must pass 2D grid check.
+    imgW = 16;
+    imgH = 16;
+    blackLeftEdge = true;
+    const bordered = await lib.skinImage('bordered');
+    assert.equal(bordered.width, 16);
+    assert.equal(bordered.data[0], 0);
+    blackLeftEdge = false;
+
+    // Zero-dimension image must reject before allocating any canvas.
+    imgW = 0;
+    imgH = 0;
+    const beforeZeroCanvas = canvasCount;
+    await assert.rejects(() => lib.skinImage('zero'), /zero dimensions/);
+    assert.equal(canvasCount, beforeZeroCanvas, '0x0 image must throw before canvas allocation');
+    assert.equal(lib.skinImages.has('zero'), false);
+
+    // All-black decode must reject instead of caching a black texture.
+    imgW = 4;
+    imgH = 4;
+    pixelFill = 0;
+    await assert.rejects(() => lib.skinImage('female'), /empty black pixels/);
+    assert.equal(lib.skinImages.has('female'), false, 'failed black decode should be evicted from cache');
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.document = origDoc;
+    globalThis.Image = origImage;
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+  }
+});
+
+test('prewarm3d never creates detached WebGL canvases even when warmWebGL is true', async () => {
+  const origFetch = globalThis.fetch;
+  const origDoc = globalThis.document;
+  let glProbes = 0;
+  globalThis.fetch = async () => new Response('err', { status: 503 });
+  globalThis.document = {
+    createElement(tag) {
+      glProbes += 1;
+      throw new Error(`unexpected detached element creation: ${tag}`);
+    },
+  };
+  try {
+    const lib = new Library(['https://test.local/3d']);
+    await prewarm3d({
+      slugs: ['dual-low-pulley-curl'],
+      sex: 'male',
+      warmWebGL: true,
+      library: lib,
+      connection: { saveData: false },
+    });
+    assert.equal(glProbes, 0, 'prewarm3d must not create detached WebGL canvases');
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.document = origDoc;
+  }
+});
