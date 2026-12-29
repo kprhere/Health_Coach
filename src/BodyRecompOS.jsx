@@ -2,7 +2,7 @@
 // BodyRecompOS.jsx - the whole app: state + eight tabs
 // Mobile: bottom nav, single column. Desktop: sidebar + multi-column splits.
 // ============================================================
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   ChevronLeft, ChevronRight, ChevronDown, Plus, Check, Download, Upload, RotateCcw,
   Droplets, Footprints, Moon, Flame, Activity, Waves, TrendingUp, Trophy, Target,
@@ -48,7 +48,10 @@ import {
   applyHealthDays, AUTO_REFRESH_INTERVAL_MS, canCollectHealth, deleteHealthDays,
   fetchHealthReport, healthPrefix, isValidHealthUrl, shouldAutoRefresh,
 } from './healthPull.js';
-import { canAutoPush, deriveSync, isValidSyncUrl, mergeRemoteIfChanged, pullRemote, pushRemote } from './sync.js';
+import {
+  canAutoPush, deriveSync, isValidSyncUrl, mergeRemoteIfChanged,
+  pullRemote, pushRemote, reconcilePushedState, stateFingerprint,
+} from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
 import { ProgressPhotos } from './ProgressPhotos.jsx';
@@ -2400,7 +2403,13 @@ function MoreTab({ ctx }) {
 // ROOT
 // =====================================================================
 export default function BodyRecompOS() {
-  const [state, setState] = useState(loadState);
+  const [state, rawSetState] = useState(loadState);
+  const setState = useCallback((updater) => {
+    rawSetState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      return stampChanges(prev, next);
+    });
+  }, []);
   const [tab, setTab] = useState('home');
   const [selDate, setSelDate] = useState(todayKey());
   const [healthNotice, setHealthNotice] = useState(null);
@@ -2409,13 +2418,9 @@ export default function BodyRecompOS() {
     catch { return nextNoMoonReminder(todayKey()); }
   });
 
-  // Stamp what changed (for field-level sync), then save. A change that only
-  // adds stamps re-renders once and is saved on that pass.
-  const stampedFrom = useRef(state);
+  // Stamp changes synchronously inside setState (above) so field-level sync
+  // stamps never race with background cloud merges, then persist every update.
   useEffect(() => {
-    const stamped = stampChanges(stampedFrom.current, state);
-    stampedFrom.current = stamped;
-    if (stamped !== state) { setState(stamped); return; }
     saveState(state);
   }, [state]);
   useEffect(() => { scrollAppToTop(); }, [tab]);
@@ -2616,7 +2621,7 @@ export default function BodyRecompOS() {
   const autoScanDate = () => mutate((d) => { const c = programCalendar(d); d.settings.nextBodyScanDate = c.autoNextScanDate; });
   const recalcNow = () => mutate((d) => { d.settings.lastRecalc = Date.now(); }); // forces a fresh derive + re-render
   const replaceState = (obj) => setState(() => migrateState(obj));
-  const resetAll = () => setState(defaultState());
+  const resetAll = () => setState((prev) => ({ ...defaultState(), _mergedAt: prev._mergedAt || 0 }));
   // Sample data fills only EMPTY days — any real log you already have
   // (today's workout, meals, watch numbers) is kept untouched.
   // ---------- encrypted cross-device sync ----------
@@ -2628,12 +2633,14 @@ export default function BodyRecompOS() {
   });
   const [syncCredentialVersion, setSyncCredentialVersion] = useState(0);
   const [syncRetryTick, setSyncRetryTick] = useState(0);
+  const [syncDrainTick, setSyncDrainTick] = useState(0);
   const [healthRetryTick, setHealthRetryTick] = useState(0);
   const [healthCheck, setHealthCheck] = useState({ busy: false, message: '' });
   const lastPushedState = useRef('');
   const lastHealthCheckAtRef = useRef(0);
   const lastCloudPullAtRef = useRef(0);
   const cloudPushInFlightRef = useRef(false);
+  const queuedPushRef = useRef(false);
 
   // Startup: ask iOS not to evict this app's storage, and put back the sync
   // passphrase / URL from the second copy if the first one was cleared. If the
@@ -2671,15 +2678,20 @@ export default function BodyRecompOS() {
       let next = candidate;
       for (let attempt = 0; attempt < 2; attempt++) {
         const remote = await pullRemote(url, syncId, key, legacy);
-        next = remote ? mergeSyncedState(next, remote.state) : next;
+        const pulledRemoteState = remote ? remote.state : null;
+        next = pulledRemoteState ? mergeSyncedState(candidate, pulledRemoteState) : candidate;
         const expectedUpdatedAt = remote && remote.version === 2 ? remote.updatedAt : 0;
         try {
           const at = await pushRemote(url, syncId, key, next, expectedUpdatedAt);
           rememberCloudWrite(at);
           lastCloudPullAtRef.current = Date.now();
-          const fingerprint = JSON.stringify(next);
-          lastPushedState.current = fingerprint;
-          if (fingerprint !== JSON.stringify(candidate)) setState(next);
+          const nextFp = stateFingerprint(next);
+          lastPushedState.current = nextFp;
+          // Never overwrite live React state with the pre-push candidate snapshot;
+          // merge only genuinely new remote changes into the latest local state.
+          if (pulledRemoteState && nextFp !== stateFingerprint(candidate)) {
+            setState((local) => reconcilePushedState(local, candidate, next, pulledRemoteState, mergeSyncedState));
+          }
           return at;
         } catch (error) {
           if (error.code !== 'SYNC_CONFLICT' || attempt === 1) throw error;
@@ -2688,6 +2700,10 @@ export default function BodyRecompOS() {
       throw new Error('cloud changed repeatedly; retry');
     } finally {
       cloudPushInFlightRef.current = false;
+      if (queuedPushRef.current) {
+        queuedPushRef.current = false;
+        setSyncDrainTick((tick) => tick + 1);
+      }
     }
   };
 
@@ -2700,7 +2716,7 @@ export default function BodyRecompOS() {
       const { syncId, key, legacy } = await deriveSync(pass);
       const remote = await pullRemote(url, syncId, key, legacy);
       if (!remote) { setSyncPhase('hydrated'); setSyncStatus({ type: 'info', msg: 'No cloud data yet. Your local copy is ready to back up.' }); return; }
-      setState((local) => mergeSyncedState(local, remote.state));
+      setState((local) => mergeRemoteIfChanged(local, remote.state, mergeSyncedState));
       if (remote.version === 1) lastPushedState.current = '';
       rememberCloudWrite(remote.updatedAt);
       setSyncPhase('hydrated');
@@ -2715,6 +2731,11 @@ export default function BodyRecompOS() {
     const pass = getSyncSecret();
     const url = state.settings.syncUrl;
     if (!pass || !url) { setSyncStatus({ type: 'err', msg: 'Add your sync URL and passphrase first.' }); return; }
+    if (cloudPushInFlightRef.current) {
+      queuedPushRef.current = true;
+      setSyncStatus({ type: 'info', msg: 'Sync already in progress; latest changes queued…' });
+      return;
+    }
     setSyncBusy(true); setSyncPhase('saving'); setSyncStatus({ type: 'info', msg: 'Pushing merged data to cloud…' });
     try {
       await pushMergedSnapshot(state);
@@ -2746,7 +2767,7 @@ export default function BodyRecompOS() {
         const remote = await pullRemote(url, syncId, key, legacy);
         if (!active) return;
         if (remote) {
-          setState((local) => mergeSyncedState(local, remote.state));
+          setState((local) => mergeRemoteIfChanged(local, remote.state, mergeSyncedState));
           if (remote.version === 1) lastPushedState.current = '';
           rememberCloudWrite(remote.updatedAt);
         }
@@ -2937,25 +2958,32 @@ export default function BodyRecompOS() {
     const pass = getSyncSecret();
     const url = state.settings.syncUrl;
     if (!pass || !url) return undefined;
-    const fingerprint = JSON.stringify(state);
+    const fingerprint = stateFingerprint(state);
     if (fingerprint === lastPushedState.current) return undefined;
+    let cancelled = false;
     let retryTimer;
     const t = setTimeout(async () => {
+      if (cloudPushInFlightRef.current) {
+        queuedPushRef.current = true;
+        return;
+      }
       setSyncStatus({ type: 'info', msg: 'Saving encrypted cloud backup…' });
       try {
         await pushMergedSnapshot(state);
+        if (cancelled) return;
         setSyncPhase('synced');
         setSyncStatus({ type: 'ok', msg: 'Cloud backup synced.' });
       } catch (error) {
+        if (cancelled) return;
         setSyncPhase(navigator.onLine ? 'failed' : 'offline');
         setSyncStatus({ type: 'err', msg: `Cloud save failed. Local copy is safe: ${error.message}` });
         retryTimer = setTimeout(() => setSyncRetryTick((value) => value + 1), 30000);
       }
     }, 2500);
-    return () => { clearTimeout(t); clearTimeout(retryTimer); };
+    return () => { cancelled = true; clearTimeout(t); clearTimeout(retryTimer); };
     // pushMergedSnapshot is deliberately bound to the current state render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, syncPhase]);
+  }, [state, syncPhase, syncDrainTick]);
 
   const loadDemo = () => setState((prev) => {
     const gen = generateDemoData(prev);

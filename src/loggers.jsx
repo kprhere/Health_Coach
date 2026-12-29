@@ -343,7 +343,10 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
     if (i >= 0) e.sets[i].weight = weight;
     else e.sets.push({ ...makeSet(), weight });
   });
-  const addWarmup = () => onMutate((e) => { e.sets.unshift({ ...makeSet(), isWarmup: true }); });
+  const addWarmup = () => {
+    setOpenIdx((cur) => (cur >= 0 ? cur + 1 : -1));
+    onMutate((e) => { e.sets.unshift({ ...makeSet(), isWarmup: true }); });
+  };
 
   const setField = (i, f, v) => onMutate((e) => {
     const set = e.sets[i];
@@ -449,12 +452,12 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
       ))}
 
       <div className="btn-row" style={{ marginTop: 10 }}>
-        <button className="btn xs" onClick={() => addSet(false)}><Plus size={13} /> Set</button>
-        <button className="btn xs ghost" onClick={addWarmup}><Plus size={13} /> Warm-up</button>
-        {entry.sets.length ? <button className="btn xs" onClick={copyLast}><Copy size={13} /> Copy last</button> : null}
-        {isDrop ? <button className="btn xs" onClick={() => addSet(true)}><Plus size={13} /> Drop</button> : null}
-        <button className="btn xs ghost" onClick={toggleSkip}>{entry.skipped ? 'Un-skip' : 'Skip'}</button>
-        {!entry.skipped ? <button className={`btn xs ${entry.completed ? 'primary' : ''}`} onClick={finish} aria-pressed={!!entry.completed}><Check size={13} /> {entry.completed ? 'Finished · reopen' : 'Finish exercise'}</button> : null}
+        <button type="button" className="btn xs" onClick={() => addSet(false)}><Plus size={13} /> Set</button>
+        <button type="button" className="btn xs ghost" onClick={addWarmup}><Plus size={13} /> Warm-up</button>
+        {entry.sets.length ? <button type="button" className="btn xs" onClick={copyLast}><Copy size={13} /> Copy last</button> : null}
+        {isDrop ? <button type="button" className="btn xs" onClick={() => addSet(true)}><Plus size={13} /> Drop</button> : null}
+        <button type="button" className="btn xs ghost" onClick={toggleSkip}>{entry.skipped ? 'Un-skip' : 'Skip'}</button>
+        {!entry.skipped ? <button type="button" className={`btn xs ${entry.completed ? 'primary' : ''}`} onClick={finish} aria-pressed={!!entry.completed}><Check size={13} /> {entry.completed ? 'Finished · reopen' : 'Finish exercise'}</button> : null}
       </div>
       {missedCount ? <div className="hint" style={{ marginTop: 6 }}>{missedCount} missed {missedCount === 1 ? 'set' : 'sets'}. The exercise still counts as done; missed sets stay out of volume and history.</div> : null}
       <div style={{ marginTop: 8 }}>

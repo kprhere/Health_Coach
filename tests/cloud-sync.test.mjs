@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import worker from '../cloudflare/src/worker.js';
 import {
   canAutoPush, decryptJSON, deleteRemote, deriveLegacySync, deriveSync,
-  encryptJSON, mergeRemoteIfChanged, pullRemote, pushRemote,
+  encryptJSON, mergeRemoteIfChanged, pullRemote, pushRemote, reconcilePushedState, stateFingerprint,
 } from '../src/sync.js';
 import {
   defaultState, exerciseMeta, exerciseNames, getBestPerformance, getLastSession,
@@ -512,4 +512,88 @@ test('Vercel config enforces strict CSP and security headers with no inline scri
     assert.match(attrs, /\bsrc=/);
     assert.equal(body.trim(), '');
   }
+});
+
+test('reconcilePushedState preserves reps typed and sets added while a cloud push is in flight', () => {
+  const date = '2026-12-29';
+  const candidate = defaultState();
+  candidate.workoutSessions[date] = {
+    date,
+    entries: {
+      bench: {
+        blockType: 'single',
+        exName: 'Bench Press',
+        sets: [
+          { ...makeSet(), weight: '135', reps: '' },
+          { ...makeSet() },
+          { ...makeSet() },
+        ],
+      },
+    },
+    completed: false,
+    notes: '',
+  };
+  candidate._mergedAt = 1000;
+
+  // User typed reps='10' and clicked '+ Set' while push was in flight.
+  const currentLocal = structuredClone(candidate);
+  currentLocal.workoutSessions[date].entries.bench.sets[0].reps = '10';
+  currentLocal.workoutSessions[date].entries.bench.sets.push({ ...makeSet() });
+  currentLocal._stamps = {
+    [JSON.stringify(['workoutSessions', date, 'entries', 'bench'])]: 5000,
+  };
+
+  // Case 1: remote was unchanged (only _mergedAt bumped) -> exact live local reference preserved.
+  const sameRemote = structuredClone(candidate);
+  const pushedSame = mergeSyncedState(candidate, sameRemote);
+  assert.equal(stateFingerprint(pushedSame), stateFingerprint(candidate));
+  assert.equal(reconcilePushedState(currentLocal, candidate, pushedSame, sameRemote, mergeSyncedState), currentLocal);
+
+  // Case 2: remote had a change on another date -> remote change merges in AND in-flight rep + new set stay intact.
+  const changedRemote = structuredClone(candidate);
+  changedRemote.watchLogs[date] = { sleepH: '7.8' };
+  changedRemote._stamps = {
+    [JSON.stringify(['watchLogs', date, 'sleepH'])]: 4000,
+  };
+  const pushedChanged = mergeSyncedState(candidate, changedRemote);
+  const reconciled = reconcilePushedState(currentLocal, candidate, pushedChanged, changedRemote, mergeSyncedState);
+  assert.equal(reconciled.watchLogs[date].sleepH, '7.8');
+  assert.equal(reconciled.workoutSessions[date].entries.bench.sets[0].reps, '10');
+  assert.equal(reconciled.workoutSessions[date].entries.bench.sets.length, 4);
+});
+
+test('mergeWorkoutSets fills blank fields instead of duplicating a set and _mergedAt is strictly monotonic', () => {
+  const date = '2026-12-29';
+  const local = defaultState();
+  const remote = defaultState();
+  local.workoutSessions[date] = {
+    date,
+    entries: {
+      curl: {
+        blockType: 'single',
+        exName: 'Cable Curl',
+        sets: [{ ...makeSet(), weight: '135', reps: '10' }],
+      },
+    },
+  };
+  remote.workoutSessions[date] = {
+    date,
+    entries: {
+      curl: {
+        blockType: 'single',
+        exName: 'Cable Curl',
+        sets: [{ ...makeSet(), weight: '135', reps: '' }],
+      },
+    },
+  };
+
+  const merged = mergeSyncedState(local, remote);
+  const sets = merged.workoutSessions[date].entries.curl.sets;
+  assert.equal(sets.length, 1, 'blank-rep remote copy must merge into one set, not duplicate');
+  assert.equal(sets[0].weight, '135');
+  assert.equal(sets[0].reps, '10');
+
+  // Back-to-back merges must produce strictly increasing _mergedAt even in the same ms.
+  const merged2 = mergeSyncedState(merged, remote);
+  assert.ok(merged2._mergedAt > merged._mergedAt, `expected ${merged2._mergedAt} > ${merged._mergedAt}`);
 });
