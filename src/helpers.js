@@ -554,9 +554,19 @@ function mergeWorkoutSets(localSets = [], cloudSets = []) {
     if (sameRecord(local, cloud)) { merged.push(clone(local)); continue; }
 
     const conflictKeys = ['weight', 'reps', 'seconds', 'rpe', 'restSec', 'form', 'pain', 'notes', 'isWarmup', 'isDrop']
-      .filter((key) => local[key] !== undefined && cloud[key] !== undefined && local[key] !== cloud[key]);
-    if (conflictKeys.length === 0) merged.push({ ...cloud, ...local });
-    else {
+      .filter((key) => {
+        if (key === 'isWarmup' || key === 'isDrop') return Boolean(local[key]) !== Boolean(cloud[key]);
+        if (key === 'pain') return (Number(local[key]) || 0) !== (Number(cloud[key]) || 0) && Number(local[key]) > 0 && Number(cloud[key]) > 0;
+        return hasEnteredValue(local[key]) && hasEnteredValue(cloud[key]) && String(local[key]) !== String(cloud[key]);
+      });
+    if (conflictKeys.length === 0) {
+      const combined = { ...cloud, ...local };
+      for (const key of ['weight', 'reps', 'seconds', 'rpe', 'restSec', 'form', 'notes', 'skipReason', 'replacedWith']) {
+        if (!hasEnteredValue(local[key]) && hasEnteredValue(cloud[key])) combined[key] = cloud[key];
+      }
+      if (!(Number(local.pain) > 0) && Number(cloud.pain) > 0) combined.pain = cloud.pain;
+      merged.push(combined);
+    } else {
       merged.push(clone(local));
       conflicts.push(clone(cloud));
     }
@@ -718,7 +728,7 @@ export function mergeSyncedState(localState, remoteState) {
   // Field-level pass: anything either device stamped goes to whichever one
   // changed it last, and stamped deletions stick (syncMerge.js). Unstamped
   // data keeps the rules above.
-  out._mergedAt = Date.now();
+  out._mergedAt = Math.max(Date.now(), (local._mergedAt || 0) + 1);
   return applyStampedMerge(out, local, remote);
 }
 

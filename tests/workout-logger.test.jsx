@@ -4,8 +4,11 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { allSetRecords, cellDone, defaultState, initSession, makeCell, makeSet, plateBreakdown, resolveWorkout, totalFromOneSide, nextSetToFill, loadingKind } from '../src/helpers.js';
-import { TrainTab } from '../src/BodyRecompOS.jsx';
+import { allSetRecords, cellDone, defaultState, dowOf, initSession, makeCell, makeSet, plateBreakdown, resolveWorkout, totalFromOneSide, nextSetToFill, loadingKind, todayKey } from '../src/helpers.js';
+import { STORAGE_KEY } from '../src/data.js';
+import BodyRecompOS, { TrainTab } from '../src/BodyRecompOS.jsx';
+import { backupAad, decryptJSON, deriveSync, encryptJSON } from '../src/sync.js';
+import { SYNC_SECRET_KEY } from '../src/secretStore.js';
 import { RoundsLogger, SingleLogger } from '../src/loggers.jsx';
 
 afterEach(cleanup);
@@ -655,6 +658,126 @@ test('Copy prev ignores missed source cells and skipping a missed cell does not 
   expect(read().rounds[0].byExercise['Dual Low Pulley Curl'].skipped).toBe(false);
   expect(read().rounds[0].byExercise['Dual Low Pulley Curl'].missed).toBeUndefined();
 });
+
+test('SingleLogger preserves previous reps on + Set and + Warm-up and shifts openIdx', async () => {
+  const user = userEvent.setup();
+  render(<SingleHarness initialSets={[{ ...makeSet(), weight: '135', reps: '8' }]} />);
+  await user.click(screen.getByLabelText('Set 1 details'));
+  await user.type(screen.getByLabelText('Notes'), 'Set one note');
+  await user.click(screen.getByRole('button', { name: /^Set$/ }));
+  expect(screen.getByLabelText('Set 1 reps').value).toBe('8');
+  expect(readEntry().sets).toHaveLength(2);
+  await user.click(screen.getByRole('button', { name: /^Warm-up$/ }));
+  // Prepending a warm-up shifts the original set to index 1 (Set 2) while keeping its note drawer open.
+  expect(readEntry().sets).toHaveLength(3);
+  expect(screen.getByLabelText('Set 2 reps').value).toBe('8');
+  expect(screen.getByLabelText('Notes').value).toBe('Set one note');
+});
+
+test('BodyRecompOS keeps newly typed reps and added set when an auto-push resolves mid-edit', async () => {
+  const origFetch = globalThis.fetch;
+  const origScrollTo = window.scrollTo;
+  window.scrollTo = () => {};
+  localStorage.clear();
+
+  const pass = 'gym-sync-race-test-passphrase';
+  const syncUrl = 'https://worker.test';
+  const today = todayKey();
+  const seed = defaultState();
+  seed.settings.syncUrl = syncUrl;
+  seed.settings.syncAuto = true;
+  seed.settings.healthAuto = false;
+  seed.profile.gender = 'male';
+  let plan = resolveWorkout(today, seed);
+  if (!plan.blocks.some((b) => b.blockType === 'single')) {
+    seed.program.days[dowOf(today)] = structuredClone(seed.program.days[1]);
+    plan = resolveWorkout(today, seed);
+  }
+  const singlePlanBlock = plan.blocks.find((b) => b.blockType === 'single');
+  expect(singlePlanBlock).toBeTruthy();
+
+  const sync = await deriveSync(pass);
+  let cloudRecord = {
+    updatedAt: 1000,
+    cipher: await encryptJSON(sync.key, seed, backupAad(sync.syncId)),
+  };
+  let putCalls = 0;
+  let releaseFirstPut;
+  const firstPutStarted = new Promise((resolve) => {
+    globalThis.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/sync/')) {
+        if ((opts.method || 'GET').toUpperCase() === 'PUT') {
+          putCalls += 1;
+          const body = JSON.parse(opts.body);
+          if (putCalls === 1) {
+            resolve();
+            await new Promise((res) => { releaseFirstPut = res; });
+          }
+          cloudRecord = { updatedAt: body.updatedAt, cipher: body.cipher };
+          return new Response(JSON.stringify({ ok: true, updatedAt: body.updatedAt }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify(cloudRecord), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not mocked', { status: 404 });
+    };
+  });
+
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+  localStorage.setItem(SYNC_SECRET_KEY, pass);
+
+  const user = userEvent.setup();
+  try {
+    render(<BodyRecompOS />);
+    await user.click(screen.getAllByRole('button', { name: /Train/i })[0]);
+    const blockHeader = await screen.findByText(singlePlanBlock.name);
+    await user.click(blockHeader);
+
+    const set1Weight = await screen.findByLabelText('Set 1 weight');
+    const initCount = screen.getAllByPlaceholderText('reps').length;
+    await user.type(set1Weight, '135');
+
+    // Wait for the debounced auto-push PUT (2.5s) to start and hang on releaseFirstPut.
+    await firstPutStarted;
+    expect(putCalls).toBe(1);
+
+    // While PUT #1 is still in flight, type reps='10' and click '+ Set'.
+    await user.type(screen.getByLabelText('Set 1 reps'), '10');
+    await user.click(screen.getByRole('button', { name: /^Set$/ }));
+    expect(screen.getByLabelText('Set 1 reps').value).toBe('10');
+    expect(screen.getAllByPlaceholderText('reps').length).toBe(initCount + 1);
+
+    // Resolve the stale PUT #1 and give React a moment to process any state updates.
+    releaseFirstPut();
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Reps and new set must survive intact!
+    expect(screen.getByLabelText('Set 1 reps').value).toBe('10');
+    expect(screen.getAllByPlaceholderText('reps').length).toBe(initCount + 1);
+
+    // Wait for the queued follow-up auto-push PUT #2 to persist the latest edits to cloud.
+    for (let i = 0; i < 40 && putCalls < 2; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(putCalls).toBeGreaterThanOrEqual(2);
+    const saved = await decryptJSON(sync.key, cloudRecord.cipher, backupAad(sync.syncId));
+    const entry = saved.workoutSessions[today].entries[singlePlanBlock.id];
+    expect(entry.sets[0].weight).toBe('135');
+    expect(entry.sets[0].reps).toBe('10');
+    expect(entry.sets.length).toBe(initCount + 1);
+  } finally {
+    releaseFirstPut?.();
+    globalThis.fetch = origFetch;
+    window.scrollTo = origScrollTo;
+    localStorage.clear();
+  }
+}, 15000);
 
 test('SingleLogger clears skipped flag when typing weight/reps or picking a replacement', async () => {
   const user = userEvent.setup();

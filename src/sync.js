@@ -188,13 +188,23 @@ export async function pullRemote(url, syncId, key, legacy = null, signal = Abort
   return null;
 }
 
+// Stable snapshot fingerprint ignoring _mergedAt metadata churn so idle
+// foreground refreshes and post-push checks never trigger redundant writes.
+export const stateFingerprint = (state) => JSON.stringify({ ...(state || {}), _mergedAt: 0 });
+
 // Merge a remote snapshot without mutating state when only _mergedAt changed,
 // preventing idle foreground refreshes from triggering redundant auto-pushes.
 export function mergeRemoteIfChanged(local, remoteState, mergeFn) {
   const merged = mergeFn(local, remoteState);
-  const a = JSON.stringify({ ...local, _mergedAt: 0 });
-  const b = JSON.stringify({ ...merged, _mergedAt: 0 });
-  return a === b ? local : merged;
+  return stateFingerprint(local) === stateFingerprint(merged) ? local : merged;
+}
+
+// Reconcile a finished cloud push against the live React state without ever
+// rolling back edits entered while the network round-trip was in flight.
+export function reconcilePushedState(currentLocal, candidate, pushedNext, pulledRemoteState, mergeFn) {
+  if (!pulledRemoteState) return currentLocal;
+  if (stateFingerprint(candidate) === stateFingerprint(pushedNext)) return currentLocal;
+  return mergeRemoteIfChanged(currentLocal, pulledRemoteState, mergeFn);
 }
 
 // encrypts + uploads the state, returns the updatedAt timestamp it wrote.
