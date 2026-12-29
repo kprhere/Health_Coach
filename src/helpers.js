@@ -535,6 +535,36 @@ export function migrateState(input) {
   return mergeState(defaultState(), { ...state, version: Math.max(version, STATE_VERSION) });
 }
 
+// Prepare an imported JSON backup so stampChanges() runs on it (preserving
+// _mergedAt), device-local sync settings survive, and unchanged leaves keep
+// their newest known timestamps while changed/deleted leaves get stamped now.
+export function prepareImportedState(prev, obj) {
+  const imported = migrateState(obj);
+  const prevSettings = prev && prev.settings && typeof prev.settings === 'object' ? prev.settings : null;
+  if (prevSettings) {
+    imported.settings = { ...imported.settings };
+    if (prevSettings.syncUrl) imported.settings.syncUrl = prevSettings.syncUrl;
+    for (const k of ['syncAuto', 'healthAuto', 'healthShortcut']) {
+      if (k in prevSettings) imported.settings[k] = prevSettings[k];
+    }
+  }
+  const maxMap = (a, b) => {
+    const m = { ...(a || {}) };
+    Object.entries(b || {}).forEach(([p, t]) => { if (!(m[p] >= t)) m[p] = t; });
+    return m;
+  };
+  const stamps = maxMap(prev && prev._stamps, imported._stamps);
+  const deleted = maxMap(prev && prev._deleted, imported._deleted);
+  Object.keys(deleted).forEach((p) => { if ((stamps[p] || 0) <= deleted[p]) delete stamps[p]; });
+  Object.keys(stamps).forEach((p) => { if ((deleted[p] || 0) < stamps[p]) delete deleted[p]; });
+  return {
+    ...imported,
+    _stamps: stamps,
+    _deleted: deleted,
+    _mergedAt: (prev && prev._mergedAt) || 0,
+  };
+}
+
 const sameRecord = (a, b) => JSON.stringify(a || {}) === JSON.stringify(b || {});
 
 function mergeWorkoutSets(localSets = [], cloudSets = []) {
@@ -642,6 +672,19 @@ const mergeBooleanSafeRecord = (cloud = {}, local = {}) => {
   return { ...cloud, ...local };
 };
 
+const mergeWatchDay = (cloud = {}, local = {}) => {
+  const out = { ...cloud, ...local };
+  Object.entries(cloud).forEach(([k, cloudVal]) => {
+    if (k === 'autoRaw') return;
+    if (!hasEnteredValue(local[k]) && hasEnteredValue(cloudVal)) out[k] = cloudVal;
+  });
+  if (cloud.autoRaw && typeof cloud.autoRaw === 'object' && !Array.isArray(cloud.autoRaw)
+    && local.autoRaw && typeof local.autoRaw === 'object' && !Array.isArray(local.autoRaw)) {
+    out.autoRaw = { ...cloud.autoRaw, ...local.autoRaw };
+  }
+  return out;
+};
+
 function mergeMealLog(localDay, cloudDay) {
   if (!localDay) return clone(cloudDay);
   if (!cloudDay) return clone(localDay);
@@ -706,8 +749,9 @@ export function mergeSyncedState(localState, remoteState) {
     dates.forEach((date) => {
       const cloudDay = cloudMap[date];
       const localDay = localMap[date];
-      if (cloudDay && typeof cloudDay === 'object' && localDay && typeof localDay === 'object') out[key][date] = mergeBooleanSafeRecord(cloudDay, localDay);
-      else out[key][date] = localDay !== undefined ? localDay : cloudDay;
+      if (cloudDay && typeof cloudDay === 'object' && localDay && typeof localDay === 'object') {
+        out[key][date] = key === 'watchLogs' ? mergeWatchDay(cloudDay, localDay) : mergeBooleanSafeRecord(cloudDay, localDay);
+      } else out[key][date] = localDay !== undefined ? localDay : cloudDay;
     });
   }
 
@@ -1681,7 +1725,7 @@ export function recoveryScore(key, state) {
 // Non-veg keyword check for the "extras" quick-add log — the structured
 // meal plan already hides non-veg options on veg days (see mealPlanFor's
 // safety filter), so this only catches a manually-added exception.
-const NON_VEG_RE = /chicken|fish|mutton|prawn|shrimp|turkey|meat|beef|pork|salmon|tuna|\begg\b/i;
+const NON_VEG_RE = /chicken|fish|mutton|prawn|shrimp|turkey|meat|beef|pork|salmon|tuna|\beggs?\b/i;
 
 // ---------- habits ----------
 // Which Rules-group habits even apply today. Only Thursday needs its veg rule,
@@ -1734,8 +1778,8 @@ export function habitStatus(key, state) {
     // veg is enforced structurally by the app (veg days hide non-veg meal
     // options), so default to compliant and only flip false if a logged extra
     // breaks the rule.
-    thu_veg: !extras.some((e) => NON_VEG_RE.test(e.name || '')),
-    sat_veg: !extras.some((e) => NON_VEG_RE.test(e.name || '')),
+    thu_veg: !extras.some((e) => NON_VEG_RE.test((e && (e.name || e.label)) || '')),
+    sat_veg: !extras.some((e) => NON_VEG_RE.test((e && (e.name || e.label)) || '')),
     bodybalance: !!(s && s.completed),
   };
   const status = {};

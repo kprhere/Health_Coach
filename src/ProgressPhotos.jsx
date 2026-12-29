@@ -30,7 +30,16 @@ export function ProgressPhotos({ today }) {
   const [split, setSplit] = useState(50);
   const [confirmId, setConfirmId] = useState('');
   const fileRef = useRef(null);
+  const prevTodayRef = useRef(today);
   const urls = usePhotoUrls(photos);
+
+  useEffect(() => {
+    const prev = prevTodayRef.current;
+    if (prev !== today) {
+      prevTodayRef.current = today;
+      setDate((cur) => (cur === prev ? today : cur));
+    }
+  }, [today]);
 
   const refresh = () => listPhotos().then(setPhotos).catch((e) => setError(e.message));
   useEffect(() => { refresh(); }, []);

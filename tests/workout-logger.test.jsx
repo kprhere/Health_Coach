@@ -2,11 +2,12 @@
 import React, { useState } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
-import { allSetRecords, cellDone, defaultState, dowOf, initSession, makeCell, makeSet, plateBreakdown, resolveWorkout, totalFromOneSide, nextSetToFill, loadingKind, todayKey } from '../src/helpers.js';
-import { STORAGE_KEY } from '../src/data.js';
-import BodyRecompOS, { TrainTab } from '../src/BodyRecompOS.jsx';
+import { addDays, allSetRecords, cellDone, defaultState, dowOf, initSession, makeCell, makeSet, plateBreakdown, prettyDate, resolveWorkout, totalFromOneSide, nextSetToFill, loadingKind, todayKey } from '../src/helpers.js';
+import { NO_MOON_DATES, STORAGE_KEY } from '../src/data.js';
+import BodyRecompOS, { BodyTab, MoreTab, NumericField, TrainTab } from '../src/BodyRecompOS.jsx';
+import { RestTimer } from '../src/components.jsx';
 import { backupAad, decryptJSON, deriveSync, encryptJSON } from '../src/sync.js';
 import { SYNC_SECRET_KEY } from '../src/secretStore.js';
 import { RoundsLogger, SingleLogger } from '../src/loggers.jsx';
@@ -815,3 +816,282 @@ test('SingleLogger clears skipped flag when typing weight/reps or picking a repl
   expect(read().skipped).toBe(false);
   expect(read().replacedWith).not.toBe('');
 });
+
+test('RestTimer tracks wall-clock elapsed time across background/sleep', () => {
+  vi.useFakeTimers();
+  const base = new Date('2026-12-29T15:00:00Z').getTime();
+  vi.setSystemTime(base);
+  try {
+    render(<RestTimer seconds={90} label="Rest" />);
+    fireEvent.click(screen.getByRole('button', { name: /Rest 90s/i }));
+    expect(screen.getByText('1:30')).toBeTruthy();
+
+    // Simulate iPhone locking for 65 seconds without interval callbacks firing.
+    vi.setSystemTime(base + 65000);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByText('0:25')).toBeTruthy();
+
+    // Advance past end of rest period and resume.
+    vi.setSystemTime(base + 95000);
+    fireEvent(window, new Event('focus'));
+    expect(screen.getByText('Go')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('SingleLogger shows inline Un-skip bar and clears skipped/missed on Plate loader, Restart Use, and Copy last', async () => {
+  const user = userEvent.setup();
+  const barBlock = {
+    id: 'bench', blockType: 'single', name: 'Barbell Bench Press',
+    exercises: [{ name: 'Barbell Bench Press', sets: 2, repLow: 6, repHigh: 8, rpe: 8, restSec: 120, tempo: '2-1-1' }],
+  };
+  function RecoveryHarness({ initialEntry, restart }) {
+    const [entry, setEntry] = useState(initialEntry);
+    const onMutate = (fn) => setEntry((cur) => {
+      const next = structuredClone(cur);
+      fn(next);
+      return next;
+    });
+    const st = defaultState();
+    st.restartWeights['Barbell Bench Press'] = { old: '200', pct: '70' };
+    return (
+      <>
+        <SingleLogger block={barBlock} entry={entry} state={st} onMutate={onMutate} setRestart={restart ? () => {} : null} />
+        <output data-testid="rec-state">{JSON.stringify(entry)}</output>
+      </>
+    );
+  }
+  const read = () => JSON.parse(screen.getByTestId('rec-state').textContent);
+
+  // Inline Un-skip bar renders once (no duplicate Un-skip button).
+  const view = render(<RecoveryHarness initialEntry={{
+    blockType: 'single', name: 'Barbell Bench Press', exName: 'Barbell Bench Press',
+    sets: [{ ...makeSet(), missed: true, autoMissed: true }, makeSet()],
+    skipped: true, skipReason: 'busy', replacedWith: '',
+  }} restart />);
+  expect(screen.getByText('Skipped · excluded from history')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'Un-skip' })).toHaveLength(1);
+
+  // Restart Use clears skipped and picks the non-missed set (or clears missed if all missed).
+  await user.click(screen.getByRole('button', { name: 'Use' }));
+  expect(read().skipped).toBe(false);
+  expect(read().skipReason).toBe('');
+  expect(read().sets[1].weight).toBe('140');
+  view.unmount();
+
+  // Restart Use on a single missed set clears missed too.
+  const viewMissed = render(<RecoveryHarness initialEntry={{
+    blockType: 'single', name: 'Barbell Bench Press', exName: 'Barbell Bench Press',
+    sets: [{ ...makeSet(), missed: true, autoMissed: true }],
+    skipped: true, skipReason: 'busy', replacedWith: '',
+  }} restart />);
+  await user.click(screen.getByRole('button', { name: 'Use' }));
+  expect(read().skipped).toBe(false);
+  expect(read().sets[0].weight).toBe('140');
+  expect(read().sets[0].missed).toBeUndefined();
+  viewMissed.unmount();
+
+  // Plate loader Use clears skipped.
+  const viewPlate = render(<RecoveryHarness initialEntry={{
+    blockType: 'single', name: 'Barbell Bench Press', exName: 'Barbell Bench Press',
+    sets: [makeSet()], skipped: true, skipReason: 'busy', replacedWith: '',
+  }} />);
+  await user.click(screen.getByRole('button', { name: /plate loader/i }));
+  await user.click(screen.getByRole('button', { name: 'Add 45 lb plate' }));
+  await user.click(screen.getByRole('button', { name: /use for set 1/i }));
+  expect(read().skipped).toBe(false);
+  expect(read().sets[0].weight).toBe('135');
+  viewPlate.unmount();
+
+  // Copy last clears skipped when copying a populated set.
+  render(<RecoveryHarness initialEntry={{
+    blockType: 'single', name: 'Barbell Bench Press', exName: 'Barbell Bench Press',
+    sets: [{ ...makeSet(), weight: '135', reps: '8' }, makeSet()],
+    skipped: true, skipReason: 'busy', replacedWith: '',
+  }} />);
+  await user.click(screen.getByRole('button', { name: /copy last/i }));
+  expect(read().skipped).toBe(false);
+  expect(read().sets[1].weight).toBe('135');
+});
+
+test('NumericField in MoreTab preserves trailing decimal while typing and normalizes blank on blur', async () => {
+  const user = userEvent.setup();
+  const committed = [];
+  function NumHarness() {
+    const [factor, setFactor] = useState(1.37);
+    const [scanDays, setScanDays] = useState(14);
+    return (
+      <>
+        <NumericField label="Activity factor" value={factor} fallback={1.37} onCommit={(v) => { committed.push(['factor', v]); setFactor(v); }} />
+        <NumericField label="Scan every (days)" value={scanDays} integer min={1} fallback={30} onCommit={(v) => { committed.push(['scanDays', v]); setScanDays(v); }} />
+      </>
+    );
+  }
+  render(<NumHarness />);
+  const factorInput = screen.getByLabelText('Activity factor');
+  await user.clear(factorInput);
+  await user.type(factorInput, '1.');
+  expect(factorInput.value).toBe('1.');
+  await user.type(factorInput, '45');
+  expect(factorInput.value).toBe('1.45');
+  expect(committed.at(-1)).toEqual(['factor', 1.45]);
+
+  const scanInput = screen.getByLabelText('Scan every (days)');
+  await user.clear(scanInput);
+  expect(scanInput.value).toBe('');
+  await user.type(scanInput, '21');
+  expect(scanInput.value).toBe('21');
+  expect(committed.at(-1)).toEqual(['scanDays', 21]);
+
+  await user.clear(scanInput);
+  fireEvent.blur(scanInput);
+  expect(scanInput.value).toBe('30');
+  expect(committed.at(-1)).toEqual(['scanDays', 30]);
+});
+
+test('BodyTab scan editor disables Save when date is blank and converts invalid decimal to 0', async () => {
+  const user = userEvent.setup();
+  const saved = [];
+  const ctx = {
+    state: defaultState(),
+    today: '2026-12-29',
+    addScan: (scan) => saved.push(scan),
+    updateScan: () => {},
+    deleteScan: () => {},
+    setWatch: () => {},
+  };
+  render(<BodyTab ctx={ctx} />);
+  await user.click(screen.getByRole('button', { name: /^Scan$/ }));
+  const saveBtn = screen.getByRole('button', { name: /Save scan/i });
+  const dateInput = document.querySelector('input[type="date"]');
+  fireEvent.change(dateInput, { target: { value: '' } });
+  expect(saveBtn.disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toMatch(/valid scan date/i);
+
+  fireEvent.change(dateInput, { target: { value: '2026-12-29' } });
+  expect(saveBtn.disabled).toBe(false);
+  const weightLabel = screen.getByText(/^Weight \(lb\)$/);
+  const weightInput = weightLabel.parentElement.querySelector('input');
+  await user.type(weightInput, '.');
+  await user.click(saveBtn);
+  expect(saved).toHaveLength(1);
+  expect(saved[0].weight).toBe(0);
+  expect(Number.isNaN(saved[0].weight)).toBe(false);
+});
+
+test('BodyRecompOS advances Train and Fuel across midnight and lets View 1 PM plan update Fuel', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const origScrollTo = window.scrollTo;
+  window.scrollTo = () => {};
+  localStorage.clear();
+
+  const noMoon = NO_MOON_DATES.find((d) => d >= '2026-12-20') || '2027-01-07';
+  const dayBefore = addDays(noMoon, -1);
+  const seed = defaultState();
+  seed.settings.syncAuto = false;
+  seed.settings.healthAuto = false;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+  vi.setSystemTime(new Date(`${dayBefore}T23:59:00`));
+
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  try {
+    render(<BodyRecompOS />);
+    // Dismiss no-moon modal later or use it right after switching to Fuel.
+    const closeBtn = screen.queryByRole('button', { name: /Close No-moon fast coming up/i });
+    if (closeBtn) await user.click(closeBtn);
+
+    await user.click(screen.getAllByRole('button', { name: /Train/i })[0]);
+    expect(screen.getByText(prettyDate(dayBefore))).toBeTruthy();
+
+    // Cross midnight and wake the PWA.
+    vi.setSystemTime(new Date(`${noMoon}T00:02:00`));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await screen.findByText(prettyDate(noMoon))).toBeTruthy();
+
+    // Navigate to Fuel on a different day, then verify clicking View 1 PM plan updates Fuel.
+    await user.click(screen.getAllByRole('button', { name: /Fuel/i })[0]);
+    await user.click(screen.getByRole('button', { name: 'Previous day' }));
+    expect(screen.getByText(prettyDate(dayBefore))).toBeTruthy();
+
+    const viewPlanBtn = await screen.findByRole('button', { name: 'View 1 PM plan' });
+    await user.click(viewPlanBtn);
+    expect(await screen.findByText(prettyDate(noMoon))).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+    window.scrollTo = origScrollTo;
+    localStorage.clear();
+  }
+});
+
+test('BodyRecompOS skips redundant PUT on identical v2 cloud state and tolerates localStorage QuotaExceededError', async () => {
+  const origFetch = globalThis.fetch;
+  const origSetItem = Storage.prototype.setItem;
+  const origScrollTo = window.scrollTo;
+  window.scrollTo = () => {};
+  localStorage.clear();
+
+  const pass = 'idle-sync-no-echo-passphrase';
+  const syncUrl = 'https://worker.test';
+  const seed = defaultState();
+  seed.settings.syncUrl = syncUrl;
+  seed.settings.syncAuto = true;
+  seed.settings.healthAuto = false;
+  const sync = await deriveSync(pass);
+  const remoteState = structuredClone(seed);
+  remoteState.settings.syncUrl = 'https://other-device.worker.test';
+  remoteState.settings.syncAuto = false;
+  remoteState.lastHealthSync = { at: 123, date: '2026-12-28', count: 1, fields: ['steps'] };
+  const cloudRecord = {
+    updatedAt: 5000,
+    cipher: await encryptJSON(sync.key, remoteState, backupAad(sync.syncId)),
+  };
+
+  let putCalls = 0;
+  let getCalls = 0;
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('/sync/')) {
+      if ((opts.method || 'GET').toUpperCase() === 'PUT') {
+        putCalls += 1;
+        return new Response(JSON.stringify({ ok: true, updatedAt: 6000 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      getCalls += 1;
+      return new Response(JSON.stringify(cloudRecord), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('not mocked', { status: 404 });
+  };
+
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+  localStorage.setItem(SYNC_SECRET_KEY, pass);
+
+  // Throw QuotaExceededError when rememberCloudWrite persists recomp-sync-updated.
+  Storage.prototype.setItem = function setItemPatched(key, val) {
+    if (key === 'recomp-sync-updated') {
+      const err = new Error('QuotaExceededError');
+      err.name = 'QuotaExceededError';
+      throw err;
+    }
+    return origSetItem.call(this, key, val);
+  };
+
+  try {
+    render(<BodyRecompOS />);
+    await new Promise((r) => setTimeout(r, 3200));
+    expect(getCalls).toBeGreaterThanOrEqual(1);
+    expect(putCalls).toBe(0);
+    // Sync must remain Ready/Synced instead of flipping to Failed.
+    expect(screen.queryByText('Failed')).toBeNull();
+  } finally {
+    Storage.prototype.setItem = origSetItem;
+    globalThis.fetch = origFetch;
+    window.scrollTo = origScrollTo;
+    localStorage.clear();
+  }
+}, 10000);

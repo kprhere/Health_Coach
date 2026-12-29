@@ -340,8 +340,14 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
   const plateKind = timed ? null : loadingKind(name, meta.eq || '');
   const useLoaded = (weight) => onMutate((e) => {
     const i = nextSetToFill(e.sets);
-    if (i >= 0) e.sets[i].weight = weight;
-    else e.sets.push({ ...makeSet(), weight });
+    if (i >= 0) {
+      e.sets[i].weight = weight;
+      delete e.sets[i].missed;
+      delete e.sets[i].autoMissed;
+    } else {
+      e.sets.push({ ...makeSet(), weight });
+    }
+    if (e.skipped) { e.skipped = false; e.skipReason = ''; }
   });
   const addWarmup = () => {
     setOpenIdx((cur) => (cur >= 0 ? cur + 1 : -1));
@@ -366,7 +372,11 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
   const missedCount = entry.sets.filter((x) => x.missed).length;
   const addSet = (drop) => onMutate((e) => { e.sets.push({ ...makeSet(), isDrop: !!drop }); });
   const delSet = (i) => onMutate((e) => { e.sets.splice(i, 1); });
-  const copyLast = () => onMutate((e) => { e.sets = duplicateLastSet(e.sets); });
+  const copyLast = () => onMutate((e) => {
+    const next = duplicateLastSet(e.sets);
+    e.sets = next;
+    if (e.skipped && next.some(setHasPerformanceData)) { e.skipped = false; e.skipReason = ''; }
+  });
   const toggleSkip = () => onMutate((e) => {
     e.skipped = !e.skipped;
     if (!e.skipped) e.skipReason = '';
@@ -420,7 +430,15 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
             <div className="field" style={{ margin: 0 }}><label>Old wt (lb)</label><input className="input mono" inputMode="decimal" value={rw.old ?? ''} placeholder="lb" onChange={(e) => setRestart(name, 'old', e.target.value)} /></div>
             <div className="field" style={{ margin: 0 }}><label>Restart %</label><input className="input mono" inputMode="numeric" value={rw.pct ?? ''} placeholder="70" onChange={(e) => setRestart(name, 'pct', e.target.value)} /></div>
             <div className="restart-out">{rs.hasOld ? <><span className="faint">Suggested</span><b>{rs.suggested} lb</b></> : <span className="faint">Set baseline today</span>}</div>
-            {rs.hasOld ? <button className="btn xs" onClick={() => onMutate((e) => { const t = e.sets.find((x) => !x.isWarmup); if (t) t.weight = String(rs.suggested); })}>Use</button> : null}
+            {rs.hasOld ? <button type="button" className="btn xs" onClick={() => onMutate((e) => {
+              const t = e.sets.find((x) => !x.isWarmup && !x.missed) || e.sets.find((x) => !x.isWarmup);
+              if (t) {
+                t.weight = String(rs.suggested);
+                delete t.missed;
+                delete t.autoMissed;
+              }
+              if (e.skipped) { e.skipped = false; e.skipReason = ''; }
+            })}>Use</button> : null}
           </div>
         </div>
       ) : null}
@@ -428,6 +446,13 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
       <ExerciseNote name={name} state={state} setExerciseNote={setExerciseNote} />
       {plateKind ? <PlateCalculator key={name} name={name} kind={plateKind} initialWeight={heaviestLogged(entry.sets)} sets={entry.sets} onUse={useLoaded} plates={platesOf(state)} onSetPlates={setSetting ? (list) => setSetting('plates', list.length ? list : [45]) : null} /> : null}
       {!timed ? <HistoryGrid name={name} state={state} rx={rx} /> : <div className="hint">Timed hold: enter the completed seconds for each set. Weight is optional.</div>}
+
+      {entry.skipped ? (
+        <div className="cell-status" style={{ marginBottom: 8 }}>
+          <span>Skipped · excluded from history</span>
+          <button type="button" className="btn xs" onClick={toggleSkip}>Un-skip</button>
+        </div>
+      ) : null}
 
       <div className="set-head">
         <span>#</span><span>Weight</span><span>{timed ? 'Seconds' : 'Reps'}</span><span>RPE</span><span></span>
@@ -456,7 +481,7 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
         <button type="button" className="btn xs ghost" onClick={addWarmup}><Plus size={13} /> Warm-up</button>
         {entry.sets.length ? <button type="button" className="btn xs" onClick={copyLast}><Copy size={13} /> Copy last</button> : null}
         {isDrop ? <button type="button" className="btn xs" onClick={() => addSet(true)}><Plus size={13} /> Drop</button> : null}
-        <button type="button" className="btn xs ghost" onClick={toggleSkip}>{entry.skipped ? 'Un-skip' : 'Skip'}</button>
+        {!entry.skipped ? <button type="button" className="btn xs ghost" onClick={toggleSkip}>Skip</button> : null}
         {!entry.skipped ? <button type="button" className={`btn xs ${entry.completed ? 'primary' : ''}`} onClick={finish} aria-pressed={!!entry.completed}><Check size={13} /> {entry.completed ? 'Finished · reopen' : 'Finish exercise'}</button> : null}
       </div>
       {missedCount ? <div className="hint" style={{ marginTop: 6 }}>{missedCount} missed {missedCount === 1 ? 'set' : 'sets'}. The exercise still counts as done; missed sets stay out of volume and history.</div> : null}
