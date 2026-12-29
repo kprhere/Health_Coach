@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { cellDone, defaultState, initSession, makeCell, makeSet, plateBreakdown, resolveWorkout, totalFromOneSide, nextSetToFill, loadingKind } from '../src/helpers.js';
+import { allSetRecords, cellDone, defaultState, initSession, makeCell, makeSet, plateBreakdown, resolveWorkout, totalFromOneSide, nextSetToFill, loadingKind } from '../src/helpers.js';
 import { TrainTab } from '../src/BodyRecompOS.jsx';
 import { RoundsLogger, SingleLogger } from '../src/loggers.jsx';
 
@@ -442,4 +442,253 @@ test('Add exercise defaults to right after the last finished block and lands the
   const iSecond = heads.findIndex((t) => t.includes(second.name));
   expect(iFirst).toBeLessThan(iAdded);
   expect(iAdded).toBeLessThan(iSecond);
+});
+
+test('skipped and missed round cells recover via inline button, typing, or swap', async () => {
+  const user = userEvent.setup();
+  const names = ['Dual Low Pulley Curl', 'Overhead Tricep Extension'];
+  const block = {
+    blockType: 'finisher',
+    exercises: names.map((name) => ({ name, targetReps: '12-15', targetRpe: 9 })),
+  };
+  function SkipRoundsHarness() {
+    const [entry, setEntry] = useState({
+      blockType: 'finisher',
+      exNames: names,
+      plannedRounds: 1,
+      restAfterRoundSec: 45,
+      rounds: [
+        {
+          done: false,
+          byExercise: {
+            'Dual Low Pulley Curl': { ...makeCell(), weight: '22.5', reps: '12', done: true },
+            'Overhead Tricep Extension': { ...makeCell(), weight: '50', reps: '12', skipped: true, skipReason: 'elbow' },
+          },
+        },
+        {
+          done: false,
+          byExercise: {
+            'Dual Low Pulley Curl': { ...makeCell(), missed: true, autoMissed: true },
+            'Overhead Tricep Extension': makeCell(),
+          },
+        },
+      ],
+      completed: false,
+    });
+    const onMutate = (fn) => setEntry((cur) => {
+      const next = structuredClone(cur);
+      fn(next);
+      return next;
+    });
+    return (
+      <>
+        <RoundsLogger block={block} entry={entry} state={defaultState()} onMutate={onMutate} />
+        <output data-testid="skip-round-state">{JSON.stringify(entry)}</output>
+      </>
+    );
+  }
+
+  render(<SkipRoundsHarness />);
+  const read = () => JSON.parse(screen.getByTestId('skip-round-state').textContent);
+
+  // Skipped cell displays SKIPPED badge and inline Un-skip button.
+  expect(screen.getByText('SKIPPED')).toBeTruthy();
+  expect(screen.getByText('Skipped · excluded from history')).toBeTruthy();
+  // Missed cell shows MISS badge and inline Undo missed button (no fake green check).
+  expect(screen.getByText('MISS')).toBeTruthy();
+  expect(screen.getByText('Undo missed')).toBeTruthy();
+
+  // Inline Un-skip clears skipped and now counts in allSetRecords.
+  await user.click(screen.getByRole('button', { name: 'Un-skip' }));
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].skipped).toBe(false);
+  expect(allSetRecords({ workoutSessions: { '2026-12-28': { entries: { f: read() } } } }).length).toBe(2);
+
+  // Re-skip via details, then typing reps clears skipped + skipReason.
+  await user.click(screen.getAllByLabelText('Overhead Tricep Extension details')[0]);
+  await user.click(screen.getByRole('button', { name: 'Skip exercise' }));
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].skipped).toBe(true);
+  await user.type(screen.getByLabelText('Round 1 Overhead Tricep Extension reps'), '1');
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].skipped).toBe(false);
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].skipReason).toBe('');
+
+  // Re-skip then swap clears skipped.
+  await user.click(screen.getByRole('button', { name: 'Skip exercise' }));
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].skipped).toBe(true);
+  await user.click(screen.getByRole('button', { name: /Machine taken: use/ }));
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].skipped).toBe(false);
+  expect(read().rounds[0].byExercise['Overhead Tricep Extension'].replacedWith).not.toBe('');
+
+  // Inline Undo missed clears missed & autoMissed.
+  await user.click(screen.getByRole('button', { name: 'Undo missed' }));
+  expect(read().rounds[1].byExercise['Dual Low Pulley Curl'].missed).toBeUndefined();
+  expect(read().rounds[1].byExercise['Dual Low Pulley Curl'].autoMissed).toBeUndefined();
+});
+
+test('Copy prev preserves swap, skips skipped source cells, + Round inherits swap, Delete round stops at 1', async () => {
+  const user = userEvent.setup();
+  const names = ['Dual Low Pulley Curl', 'Rope Pushdown'];
+  const block = {
+    blockType: 'superset',
+    exercises: names.map((name) => ({ name, targetReps: '12-15', targetRpe: 9 })),
+  };
+  function CopyDeleteHarness() {
+    const [entry, setEntry] = useState({
+      blockType: 'superset',
+      exNames: names,
+      plannedRounds: 2,
+      restAfterRoundSec: 60,
+      rounds: [
+        {
+          done: false,
+          byExercise: {
+            'Dual Low Pulley Curl': { ...makeCell(), weight: '25', reps: '12', replacedWith: 'Cable Curl' },
+            'Rope Pushdown': { ...makeCell(), weight: '50', reps: '12', skipped: true },
+          },
+        },
+        {
+          done: false,
+          byExercise: {
+            'Dual Low Pulley Curl': { ...makeCell(), skipped: true, missed: true },
+            'Rope Pushdown': { ...makeCell(), weight: '40', reps: '15' },
+          },
+        },
+      ],
+      completed: false,
+    });
+    const onMutate = (fn) => setEntry((cur) => {
+      const next = structuredClone(cur);
+      fn(next);
+      return next;
+    });
+    return (
+      <>
+        <RoundsLogger block={block} entry={entry} state={defaultState()} onMutate={onMutate} />
+        <output data-testid="copy-delete-state">{JSON.stringify(entry)}</output>
+      </>
+    );
+  }
+
+  render(<CopyDeleteHarness />);
+  const read = () => JSON.parse(screen.getByTestId('copy-delete-state').textContent);
+
+  await user.click(screen.getByRole('button', { name: /copy prev/i }));
+  let st = read();
+  // Active swapped source copies weight/reps/replacedWith and clears destination skipped/missed.
+  expect(st.rounds[1].byExercise['Dual Low Pulley Curl']).toMatchObject({
+    weight: '25', reps: '12', replacedWith: 'Cable Curl', skipped: false,
+  });
+  expect(st.rounds[1].byExercise['Dual Low Pulley Curl'].missed).toBeUndefined();
+  // Skipped source cell is NOT copied over Round 2's active entry.
+  expect(st.rounds[1].byExercise['Rope Pushdown']).toMatchObject({ weight: '40', reps: '15' });
+
+  // + Round inherits replacedWith from last round.
+  await user.click(screen.getByRole('button', { name: /^Round$/ }));
+  st = read();
+  expect(st.rounds).toHaveLength(3);
+  expect(st.rounds[2].byExercise['Dual Low Pulley Curl'].replacedWith).toBe('Cable Curl');
+
+  // Delete rounds down to 1, after which no delete button remains.
+  await user.click(screen.getByRole('button', { name: 'Delete round 3' }));
+  expect(read().rounds).toHaveLength(2);
+  await user.click(screen.getByRole('button', { name: 'Delete round 2' }));
+  expect(read().rounds).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: /Delete round/ })).toBeNull();
+});
+
+test('Copy prev ignores missed source cells and skipping a missed cell does not resurrect MISS on un-skip', async () => {
+  const user = userEvent.setup();
+  const names = ['Dual Low Pulley Curl', 'Rope Pushdown'];
+  const block = {
+    blockType: 'superset',
+    exercises: names.map((name) => ({ name, targetReps: '12-15', targetRpe: 9 })),
+  };
+  function MissedEdgeHarness() {
+    const [entry, setEntry] = useState({
+      blockType: 'superset',
+      exNames: names,
+      plannedRounds: 2,
+      restAfterRoundSec: 60,
+      rounds: [
+        {
+          done: false,
+          byExercise: {
+            'Dual Low Pulley Curl': { ...makeCell(), weight: '', reps: '', missed: true, autoMissed: true },
+            'Rope Pushdown': { ...makeCell(), weight: '50', reps: '12', missed: true },
+          },
+        },
+        {
+          done: false,
+          byExercise: {
+            'Dual Low Pulley Curl': { ...makeCell(), weight: '25', reps: '10' },
+            'Rope Pushdown': { ...makeCell(), weight: '45', reps: '12' },
+          },
+        },
+      ],
+      completed: false,
+    });
+    const onMutate = (fn) => setEntry((cur) => {
+      const next = structuredClone(cur);
+      fn(next);
+      return next;
+    });
+    return (
+      <>
+        <RoundsLogger block={block} entry={entry} state={defaultState()} onMutate={onMutate} />
+        <output data-testid="missed-edge-state">{JSON.stringify(entry)}</output>
+      </>
+    );
+  }
+
+  render(<MissedEdgeHarness />);
+  const read = () => JSON.parse(screen.getByTestId('missed-edge-state').textContent);
+
+  await user.click(screen.getByRole('button', { name: /copy prev/i }));
+  expect(read().rounds[1].byExercise['Dual Low Pulley Curl']).toMatchObject({ weight: '25', reps: '10' });
+  expect(read().rounds[1].byExercise['Rope Pushdown']).toMatchObject({ weight: '45', reps: '12' });
+
+  // Skip the missed Round 1 curl via details, then Un-skip inline: MISS must stay cleared.
+  await user.click(screen.getAllByLabelText('Dual Low Pulley Curl details')[0]);
+  await user.click(screen.getByRole('button', { name: 'Skip exercise' }));
+  expect(read().rounds[0].byExercise['Dual Low Pulley Curl'].skipped).toBe(true);
+  expect(read().rounds[0].byExercise['Dual Low Pulley Curl'].missed).toBeUndefined();
+  await user.click(screen.getAllByRole('button', { name: 'Un-skip' })[0]);
+  expect(read().rounds[0].byExercise['Dual Low Pulley Curl'].skipped).toBe(false);
+  expect(read().rounds[0].byExercise['Dual Low Pulley Curl'].missed).toBeUndefined();
+});
+
+test('SingleLogger clears skipped flag when typing weight/reps or picking a replacement', async () => {
+  const user = userEvent.setup();
+  const block = {
+    id: 'bench', blockType: 'single', name: 'Barbell Bench Press',
+    exercises: [{ name: 'Barbell Bench Press', sets: 1, repLow: 6, repHigh: 8, rpe: 8, restSec: 120, tempo: '2-1-1' }],
+  };
+  function SingleSkipHarness() {
+    const [entry, setEntry] = useState({
+      blockType: 'single', name: 'Barbell Bench Press', exName: 'Barbell Bench Press',
+      sets: [makeSet()], skipped: true, skipReason: 'taken', replacedWith: '',
+    });
+    const onMutate = (fn) => setEntry((cur) => {
+      const next = structuredClone(cur);
+      fn(next);
+      return next;
+    });
+    return (
+      <>
+        <SingleLogger block={block} entry={entry} state={defaultState()} onMutate={onMutate} />
+        <output data-testid="single-skip-state">{JSON.stringify(entry)}</output>
+      </>
+    );
+  }
+  render(<SingleSkipHarness />);
+  const read = () => JSON.parse(screen.getByTestId('single-skip-state').textContent);
+
+  await user.type(screen.getByLabelText('Set 1 weight'), '185');
+  expect(read().skipped).toBe(false);
+  expect(read().skipReason).toBe('');
+
+  await user.click(screen.getByRole('button', { name: /^skip$/i }));
+  expect(read().skipped).toBe(true);
+  await user.click(screen.getByRole('button', { name: /Machine taken: use/ }));
+  expect(read().skipped).toBe(false);
+  expect(read().replacedWith).not.toBe('');
 });

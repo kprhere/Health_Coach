@@ -11,7 +11,7 @@ import {
 import {
   makeSet, makeCell, cellDone, roundDone, getLastSession, getBestPerformance,
   getNextTarget, rxForExercise, e1rm, restartSuggestion, exerciseMeta, exerciseNames,
-  duplicateLastSet, recommendedCustomAlternates,
+  duplicateLastSet, recommendedCustomAlternates, setHasPerformanceData,
   isTimedExercise, plateBreakdown, totalFromOneSide, nextSetToFill, loadingKind, machineStartLb, PLATE_OPTIONS, platesOf,
   suggestedReplacements, searchExercises, exerciseLibrary, finishEntry, reopenEntry,
 } from './helpers.js';
@@ -348,8 +348,12 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
   const setField = (i, f, v) => onMutate((e) => {
     const set = e.sets[i];
     set[f] = v;
-    // Typing a result into a missed set means it was done after all.
-    if (['weight', 'reps', 'seconds'].includes(f) && String(v).trim() !== '') { delete set.missed; delete set.autoMissed; }
+    // Typing a result into a missed or skipped exercise means it was done after all.
+    if (['weight', 'reps', 'seconds'].includes(f) && String(v).trim() !== '') {
+      delete set.missed;
+      delete set.autoMissed;
+      if (e.skipped) { e.skipped = false; e.skipReason = ''; }
+    }
   });
   const toggleMissed = (i) => onMutate((e) => {
     const set = e.sets[i];
@@ -360,8 +364,14 @@ export function SingleLogger({ block, entry, plan, state, onMutate, setRestart, 
   const addSet = (drop) => onMutate((e) => { e.sets.push({ ...makeSet(), isDrop: !!drop }); });
   const delSet = (i) => onMutate((e) => { e.sets.splice(i, 1); });
   const copyLast = () => onMutate((e) => { e.sets = duplicateLastSet(e.sets); });
-  const toggleSkip = () => onMutate((e) => { e.skipped = !e.skipped; });
-  const replace = (nm) => onMutate((e) => { e.replacedWith = nm; });
+  const toggleSkip = () => onMutate((e) => {
+    e.skipped = !e.skipped;
+    if (!e.skipped) e.skipReason = '';
+  });
+  const replace = (nm) => onMutate((e) => {
+    e.replacedWith = nm;
+    if (nm && e.skipped) { e.skipped = false; e.skipReason = ''; }
+  });
 
   const chips = [
     { k: 'Sets', v: ex.sets },
@@ -462,7 +472,15 @@ export function RoundsLogger({ block, entry, state, onMutate, setExerciseNote })
   const [open, setOpen] = useState({}); // `${ri}:${nm}` -> bool
   const kind = block.blockType;
 
-  const cellField = (ri, nm, f, v) => onMutate((e) => { e.rounds[ri].byExercise[nm][f] = v; });
+  const cellField = (ri, nm, f, v) => onMutate((e) => {
+    const c = e.rounds[ri].byExercise[nm];
+    c[f] = v;
+    if (['weight', 'reps', 'seconds'].includes(f) && String(v).trim() !== '') {
+      if (c.skipped) { c.skipped = false; c.skipReason = ''; }
+      delete c.missed;
+      delete c.autoMissed;
+    }
+  });
   const completeRound = (ri) => onMutate((e) => {
     const rd = e.rounds[ri];
     Object.values(rd.byExercise).forEach((c) => { if (!c.skipped) c.done = true; });
@@ -477,16 +495,59 @@ export function RoundsLogger({ block, entry, state, onMutate, setExerciseNote })
     const prev = e.rounds[ri - 1].byExercise;
     Object.keys(e.rounds[ri].byExercise).forEach((nm) => {
       const p = prev[nm];
-      if (p) e.rounds[ri].byExercise[nm] = { ...e.rounds[ri].byExercise[nm], weight: p.weight, reps: p.reps, seconds: p.seconds, rpe: p.rpe };
+      if (!p || p.skipped || p.missed) return;
+      const dst = e.rounds[ri].byExercise[nm];
+      const next = { ...dst, weight: p.weight, reps: p.reps, seconds: p.seconds, rpe: p.rpe };
+      if (p.replacedWith && !dst.replacedWith) next.replacedWith = p.replacedWith;
+      if (setHasPerformanceData(p)) {
+        next.skipped = false;
+        next.skipReason = '';
+        delete next.missed;
+        delete next.autoMissed;
+      }
+      e.rounds[ri].byExercise[nm] = next;
     });
   });
   const addRound = () => onMutate((e) => {
-    const by = {}; e.exNames.forEach((nm) => { by[nm] = makeCell(); });
+    const prev = e.rounds[e.rounds.length - 1]?.byExercise;
+    const by = {};
+    e.exNames.forEach((nm) => {
+      by[nm] = { ...makeCell(), replacedWith: prev?.[nm]?.replacedWith || '' };
+    });
     e.rounds.push({ done: false, byExercise: by });
   });
+  const deleteRound = (ri) => {
+    setOpen({});
+    onMutate((e) => {
+      if (e.rounds.length > 1) e.rounds.splice(ri, 1);
+    });
+  };
   const completeAll = () => onMutate((e) => { if (e.completed) reopenEntry(e); else finishEntry(e); });
-  const cellSkip = (ri, nm) => onMutate((e) => { const c = e.rounds[ri].byExercise[nm]; c.skipped = !c.skipped; });
-  const cellReplace = (ri, nm, name) => onMutate((e) => { e.rounds[ri].byExercise[nm].replacedWith = name; });
+  const cellSkip = (ri, nm) => onMutate((e) => {
+    const c = e.rounds[ri].byExercise[nm];
+    c.skipped = !c.skipped;
+    if (c.skipped) {
+      delete c.missed;
+      delete c.autoMissed;
+    } else {
+      c.skipReason = '';
+    }
+  });
+  const cellUnmiss = (ri, nm) => onMutate((e) => {
+    const c = e.rounds[ri].byExercise[nm];
+    delete c.missed;
+    delete c.autoMissed;
+  });
+  const cellReplace = (ri, nm, name) => onMutate((e) => {
+    const c = e.rounds[ri].byExercise[nm];
+    c.replacedWith = name;
+    if (name) {
+      c.skipped = false;
+      c.skipReason = '';
+      delete c.missed;
+      delete c.autoMissed;
+    }
+  });
 
   const targetReps = (nm) => { const t = block.exercises.find((x) => x.name === nm); return t ? t.targetReps : ''; };
   const targetRpe = (nm) => { const t = block.exercises.find((x) => x.name === nm); return t ? t.targetRpe : ''; };
@@ -512,6 +573,7 @@ export function RoundsLogger({ block, entry, state, onMutate, setExerciseNote })
               <span className="rh-n">Round {ri + 1}<small> / {entry.plannedRounds}</small></span>
               <div className="btn-row">
                 {ri > 0 ? <button className="btn xs ghost" onClick={() => copyRound(ri)}><Copy size={12} /> Copy prev</button> : null}
+                {entry.rounds.length > 1 ? <button type="button" className="btn xs ghost" onClick={() => deleteRound(ri)} aria-label={`Delete round ${ri + 1}`} title="Delete round"><Trash2 size={12} /></button> : null}
                 <button className="btn xs" onClick={() => (rdDone ? uncompleteRound(ri) : completeRound(ri))}>
                   <Check size={12} /> {rdDone ? 'Done' : 'Complete'}
                 </button>
@@ -525,12 +587,13 @@ export function RoundsLogger({ block, entry, state, onMutate, setExerciseNote })
               const last = getLastSession(shown, state);
               const key = `${ri}:${nm}`;
               return (
-                <div key={nm} className={`cell ${c.skipped ? 'skipped' : ''}`}>
+                <div key={nm} className={`cell ${c.skipped ? 'skipped' : c.missed ? 'missed' : ''}`}>
                   <div className="cell-top">
-                    <div className="cell-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {cellDone(c) && !c.skipped ? <Check size={13} color="var(--green)" /> : null}
+                    <div className="cell-name" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      {cellDone(c) && !c.skipped && !c.missed ? <Check size={13} color="var(--green)" /> : null}
                       {shown}<span className="rep-hint">{targetReps(nm)} @ RPE {targetRpe(nm)}</span>
                       {c.replacedWith ? <span className="tag-drop" style={{ color: 'var(--amber)', background: 'rgba(246,166,35,0.12)' }}>SWAP</span> : null}
+                      {c.skipped ? <span className="tag-drop">SKIPPED</span> : c.missed ? <span className="tag-missed">MISS</span> : null}
                     </div>
                     <ExerciseGuide key={shown} name={shown} state={state} />
                   </div>
@@ -540,6 +603,17 @@ export function RoundsLogger({ block, entry, state, onMutate, setExerciseNote })
                     <input aria-label={`Round ${ri + 1} ${shown} RPE`} inputMode="decimal" value={c.rpe} placeholder="rpe" onChange={(e) => cellField(ri, nm, 'rpe', e.target.value)} />
                     <button className="cell-more" onClick={() => setOpen((o) => ({ ...o, [key]: !o[key] }))} aria-label={`${shown} details`} aria-expanded={!!open[key]}><MoreHorizontal size={15} /></button>
                   </div>
+                  {c.skipped ? (
+                    <div className="cell-status">
+                      <span>Skipped · excluded from history</span>
+                      <button type="button" className="btn xs" onClick={() => cellSkip(ri, nm)}>Un-skip</button>
+                    </div>
+                  ) : c.missed ? (
+                    <div className="cell-status">
+                      <span>Missed · enter weight/reps or undo</span>
+                      <button type="button" className="btn xs" onClick={() => cellUnmiss(ri, nm)}>Undo missed</button>
+                    </div>
+                  ) : null}
                   {last ? <div className="hint" style={{ marginTop: 4 }}>Last: {last.sets.map((s) => `${s.weight}x${s.reps}`).join(', ')}</div> : null}
                   {open[key] ? (
                     <><Detail
