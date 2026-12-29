@@ -1,7 +1,7 @@
 // ============================================================
 // components.jsx - shared UI atoms, navigation, rings, charts
 // ============================================================
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Home, CalendarDays, Dumbbell, UtensilsCrossed, ScanLine, ListChecks, BarChart3, Settings2,
   X, Play, RotateCcw, Info, Check, Pill, Sparkles, FlaskConical, AlertTriangle,
@@ -451,16 +451,57 @@ export function CoachInsights({ items }) {
 // ---------- rest timer ----------
 export function RestTimer({ seconds = 90, label = 'Rest' }) {
   const [left, setLeft] = useState(null);
+  const endAtRef = useRef(null);
   const ref = useRef(null);
-  useEffect(() => () => clearInterval(ref.current), []);
-  const start = () => {
+
+  const stop = useCallback(() => {
     clearInterval(ref.current);
-    setLeft(seconds);
-    ref.current = setInterval(() => {
-      setLeft((x) => { if (x <= 1) { clearInterval(ref.current); return 0; } return x - 1; });
-    }, 1000);
+    ref.current = null;
+  }, []);
+
+  const sync = useCallback(() => {
+    if (endAtRef.current == null) return;
+    const rem = Math.max(0, Math.ceil((endAtRef.current - Date.now()) / 1000));
+    setLeft(rem);
+    if (rem === 0) {
+      endAtRef.current = null;
+      stop();
+    }
+  }, [stop]);
+
+  useEffect(() => {
+    const onResume = () => {
+      if (document.visibilityState !== 'hidden') sync();
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('pageshow', onResume);
+    return () => {
+      stop();
+      endAtRef.current = null;
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('pageshow', onResume);
+    };
+  }, [stop, sync]);
+
+  const start = () => {
+    stop();
+    const total = Math.max(0, Number(seconds) || 0);
+    if (total === 0) {
+      endAtRef.current = null;
+      setLeft(0);
+      return;
+    }
+    endAtRef.current = Date.now() + total * 1000;
+    setLeft(total);
+    ref.current = setInterval(sync, 250);
   };
-  const reset = () => { clearInterval(ref.current); setLeft(null); };
+  const reset = () => {
+    stop();
+    endAtRef.current = null;
+    setLeft(null);
+  };
   const mm = left != null ? Math.floor(left / 60) : Math.floor(seconds / 60);
   const ss = left != null ? left % 60 : seconds % 60;
   const face = `${mm}:${String(ss).padStart(2, '0')}`;
@@ -468,8 +509,8 @@ export function RestTimer({ seconds = 90, label = 'Rest' }) {
     <div className="rest-timer">
       <span className={`rt-face ${left === 0 ? 'zero' : ''}`}>{left === 0 ? 'Go' : face}</span>
       {left == null || left === 0
-        ? <button className="btn xs" onClick={start}><Play size={13} /> {label} {seconds}s</button>
-        : <button className="btn xs ghost" onClick={reset}><RotateCcw size={13} /> Reset</button>}
+        ? <button type="button" className="btn xs" onClick={start}><Play size={13} /> {label} {seconds}s</button>
+        : <button type="button" className="btn xs ghost" onClick={reset}><RotateCcw size={13} /> Reset</button>}
     </div>
   );
 }

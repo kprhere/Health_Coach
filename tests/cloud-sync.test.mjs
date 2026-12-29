@@ -5,12 +5,13 @@ import { readFileSync } from 'node:fs';
 import worker from '../cloudflare/src/worker.js';
 import {
   canAutoPush, decryptJSON, deleteRemote, deriveLegacySync, deriveSync,
-  encryptJSON, mergeRemoteIfChanged, pullRemote, pushRemote, reconcilePushedState, stateFingerprint,
+  encryptJSON, mergeRemoteIfChanged, pullRemote, pushRemote, reconcilePushedState, stateFingerprint, syncedFingerprint,
 } from '../src/sync.js';
 import {
-  defaultState, exerciseMeta, exerciseNames, getBestPerformance, getLastSession,
-  duplicateLastSet, loadState, makeSet, mergeSyncedState, migrateState, muscleGroupOf, saveState,
+  defaultState, exerciseMeta, exerciseNames, getBestPerformance, getLastSession, habitStatus,
+  duplicateLastSet, loadState, makeSet, mergeSyncedState, migrateState, muscleGroupOf, prepareImportedState, saveState,
 } from '../src/helpers.js';
+import { stampChanges } from '../src/syncMerge.js';
 
 function memoryEnvironment(extra = {}) {
   const values = new Map();
@@ -596,4 +597,118 @@ test('mergeWorkoutSets fills blank fields instead of duplicating a set and _merg
   // Back-to-back merges must produce strictly increasing _mergedAt even in the same ms.
   const merged2 = mergeSyncedState(merged, remote);
   assert.ok(merged2._mergedAt > merged._mergedAt, `expected ${merged2._mergedAt} > ${merged._mergedAt}`);
+});
+
+test('prepareImportedState preserves local sync settings, runs stampChanges, and survives cloud sync', () => {
+  const T0 = Date.UTC(2026, 11, 20, 12);
+  const prev = defaultState();
+  prev.settings.syncUrl = 'https://this-device.worker.test';
+  prev.settings.syncAuto = true;
+  prev.settings.healthAuto = true;
+  prev.settings.healthShortcut = false;
+  prev.watchLogs['2026-12-28'] = { steps: '9000' };
+  prev.habitLogs['2026-12-28'] = { no_junk: true, protein_hit: true };
+  prev._stamps = {
+    [JSON.stringify(['watchLogs', '2026-12-28', 'steps'])]: T0 + 5000,
+    [JSON.stringify(['habitLogs', '2026-12-28', 'no_junk'])]: T0 + 5000,
+    [JSON.stringify(['habitLogs', '2026-12-28', 'protein_hit'])]: T0 + 5000,
+  };
+  prev._mergedAt = T0 + 6000;
+
+  // Older JSON backup has older _mergedAt, older _stamps, different sync settings,
+  // restored steps='7500', unchanged no_junk=true, and lacks protein_hit.
+  const backup = defaultState();
+  backup.settings.syncUrl = 'https://other-device.worker.test';
+  backup.settings.syncAuto = false;
+  backup.settings.healthAuto = false;
+  backup.settings.healthShortcut = true;
+  backup.watchLogs['2026-12-28'] = { steps: '7500' };
+  backup.habitLogs['2026-12-28'] = { no_junk: true };
+  backup._stamps = {
+    [JSON.stringify(['watchLogs', '2026-12-28', 'steps'])]: T0 + 1000,
+    [JSON.stringify(['habitLogs', '2026-12-28', 'no_junk'])]: T0 + 1000,
+  };
+  backup._mergedAt = 0;
+
+  const cloud = structuredClone(prev);
+  const prepared = prepareImportedState(prev, backup);
+  assert.equal(prepared._mergedAt, prev._mergedAt);
+  assert.equal(prepared.settings.syncUrl, 'https://this-device.worker.test');
+  assert.equal(prepared.settings.syncAuto, true);
+  assert.equal(prepared.settings.healthAuto, true);
+  assert.equal(prepared.settings.healthShortcut, false);
+
+  const stamped = stampChanges(prev, prepared, T0 + 10000);
+  assert.equal(stamped._stamps[JSON.stringify(['watchLogs', '2026-12-28', 'steps'])], T0 + 10000);
+  assert.equal(stamped._stamps[JSON.stringify(['habitLogs', '2026-12-28', 'no_junk'])], T0 + 5000);
+  assert.equal(stamped._deleted[JSON.stringify(['habitLogs', '2026-12-28', 'protein_hit'])], T0 + 10000);
+
+  const synced = mergeSyncedState(stamped, cloud);
+  assert.equal(synced.watchLogs['2026-12-28'].steps, '7500');
+  assert.equal(synced.habitLogs['2026-12-28'].no_junk, true);
+  assert.equal(synced.habitLogs['2026-12-28'].protein_hit, undefined);
+});
+
+test('syncedFingerprint ignores _mergedAt, device-local settings, and device receipts only', () => {
+  const a = defaultState();
+  a.settings.syncUrl = 'https://phone.worker.test';
+  a.settings.syncAuto = true;
+  a.settings.healthAuto = true;
+  a.settings.healthShortcut = false;
+  a.lastHealthSync = { at: 100, date: '2026-12-29', count: 2, fields: ['steps'] };
+  a.lastBackup = 100;
+  a._mergedAt = 100;
+
+  const b = structuredClone(a);
+  b.settings.syncUrl = 'https://laptop.worker.test';
+  b.settings.syncAuto = false;
+  b.settings.healthAuto = false;
+  b.settings.healthShortcut = true;
+  b.lastHealthSync = { at: 999, date: '2026-12-28', count: 1, fields: ['sleepH'] };
+  b.lastBackup = 999;
+  b._mergedAt = 999;
+
+  assert.equal(syncedFingerprint(a), syncedFingerprint(b));
+
+  b.settings.stepsTarget = 15000;
+  assert.notEqual(syncedFingerprint(a), syncedFingerprint(b));
+});
+
+test('mergeSyncedState preserves populated unstamped watchLogs and merges autoRaw while honoring stamped clears', () => {
+  const date = '2026-12-29';
+  const local = defaultState();
+  const remote = defaultState();
+  local.watchLogs[date] = { steps: '', sleepH: '7.2', autoRaw: { steps: 1000 } };
+  remote.watchLogs[date] = { steps: '8400', restingHR: '58', autoRaw: { activeCal: 400 } };
+
+  const merged = mergeSyncedState(local, remote);
+  assert.deepEqual(merged.watchLogs[date], {
+    steps: '8400',
+    sleepH: '7.2',
+    restingHR: '58',
+    autoRaw: { activeCal: 400, steps: 1000 },
+  });
+
+  // Intentional stamped clear on local still wins via applyStampedMerge.
+  const stampedLocal = structuredClone(local);
+  stampedLocal._stamps = { [JSON.stringify(['watchLogs', date, 'steps'])]: 5000 };
+  const stampedRemote = structuredClone(remote);
+  stampedRemote._stamps = { [JSON.stringify(['watchLogs', date, 'steps'])]: 2000 };
+  const cleared = mergeSyncedState(stampedLocal, stampedRemote);
+  assert.equal(cleared.watchLogs[date].steps, '');
+});
+
+test('habitStatus detects non-veg quick-add labels (chicken and eggs) on veg days', () => {
+  const thu = '2026-12-31'; // Thursday
+  const sat = '2027-01-02'; // Saturday
+  const state = defaultState();
+  state.settings.thursdayVeg = true;
+  state.mealLogs[thu] = { eaten: {}, extras: [{ label: 'Chicken 150g' }], water: 0, flags: {} };
+  state.mealLogs[sat] = { eaten: {}, extras: [{ label: '3 egg whites' }], water: 0, flags: {} };
+
+  assert.equal(habitStatus(thu, state).status.thu_veg, false);
+  assert.equal(habitStatus(sat, state).status.sat_veg, false);
+
+  state.mealLogs[sat] = { eaten: {}, extras: [{ label: 'Tofu 150g' }], water: 0, flags: {} };
+  assert.equal(habitStatus(sat, state).status.sat_veg, true);
 });

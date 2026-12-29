@@ -14,6 +14,8 @@
 // readable as a transparent fallback and upgrade to v2 on the next push.
 // The Cloudflare Worker only ever sees opaque ciphertext.
 // ============================================================
+import { LOCAL_ONLY_SETTINGS } from './syncMerge.js';
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -191,6 +193,21 @@ export async function pullRemote(url, syncId, key, legacy = null, signal = Abort
 // Stable snapshot fingerprint ignoring _mergedAt metadata churn so idle
 // foreground refreshes and post-push checks never trigger redundant writes.
 export const stateFingerprint = (state) => JSON.stringify({ ...(state || {}), _mergedAt: 0 });
+
+// Fingerprint of only the cloud-synced portion of state, ignoring device-local
+// settings and device-only receipts so two devices with identical synced data
+// match even when syncAuto / healthAuto / syncUrl differ.
+export function syncedFingerprint(state) {
+  const base = { ...(state || {}), _mergedAt: 0 };
+  delete base.lastHealthSync;
+  delete base.lastBackup;
+  if (base.settings && typeof base.settings === 'object') {
+    const settings = { ...base.settings };
+    LOCAL_ONLY_SETTINGS.forEach((k) => { delete settings[k]; });
+    base.settings = settings;
+  }
+  return JSON.stringify(base);
+}
 
 // Merge a remote snapshot without mutating state when only _mergedAt changed,
 // preventing idle foreground refreshes from triggering redundant auto-pushes.

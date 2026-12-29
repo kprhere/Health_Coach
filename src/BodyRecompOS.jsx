@@ -25,7 +25,7 @@ import {
   phaseInfo, programCalendar, sortedScans, latestScan, baselineScan, nextScanCountdown, monthlyTargetProgress,
   volumeByMuscle, volumeByExercise, supersetStats, finisherStats, weeklyVolumeSeries,
   allSetRecords, getBestPerformance, exportJSON, workoutCSV, download, validateImport,
-  defaultState, loadState, saveState, mergeSyncedState, migrateState,
+  defaultState, loadState, saveState, mergeSyncedState, migrateState, prepareImportedState,
   supplementAdherence, hairHealthChecks, daysToLab,
   nutritionProfile, volumeTrend, muscleBalance, fmtVol, parseHealthParams, muscleWeekTrend,
   recompSignal, consistencyStreak, energyBalance, proteinPerLbLean, trainingLoadSummary,
@@ -50,7 +50,7 @@ import {
 } from './healthPull.js';
 import {
   canAutoPush, deriveSync, isValidSyncUrl, mergeRemoteIfChanged,
-  pullRemote, pushRemote, reconcilePushedState, stateFingerprint,
+  pullRemote, pushRemote, reconcilePushedState, stateFingerprint, syncedFingerprint,
 } from './sync.js';
 import { screenWakeLockSupported, useScreenWakeLock } from './wakeLock.js';
 import { stampChanges } from './syncMerge.js';
@@ -101,15 +101,15 @@ function CloudBackupStatus({ ctx, compact = false }) {
 }
 
 // ---------- small shared pieces ----------
-function DateNav({ date, setDate }) {
-  const isToday = date === todayKey();
+function DateNav({ date, setDate, today = todayKey() }) {
+  const isToday = date === today;
   return (
     <div className="date-nav">
       <button className="nav-btn" onClick={() => setDate(addDays(date, -1))} aria-label="Previous day"><ChevronLeft size={18} /></button>
       <div className="dn-mid">
         <b>{prettyDate(date)}</b>
         <span>{isToday ? 'Today' : dayFlags(date).dow === 0 ? 'Sunday' : ''}</span>
-        {!isToday ? <button className="btn xs ghost" style={{ marginTop: 4 }} onClick={() => setDate(todayKey())}>Jump to today</button> : null}
+        {!isToday ? <button className="btn xs ghost" style={{ marginTop: 4 }} onClick={() => setDate(today)}>Jump to today</button> : null}
       </div>
       <button className="nav-btn" onClick={() => setDate(addDays(date, 1))} aria-label="Next day"><ChevronRight size={18} /></button>
     </div>
@@ -293,7 +293,7 @@ function SegmentCard({ seg }) {
 }
 
 function HomeTab({ ctx }) {
-  const date = todayKey();
+  const date = ctx.today || todayKey();
   const s = ctx.state;
   const [mapDays, setMapDays] = useState(7);
   const plan = resolveWorkout(date, s);
@@ -509,7 +509,9 @@ function BuildStamp() {
 // PLAN
 // =====================================================================
 function PlanTab({ ctx }) {
+  const today = ctx.today || todayKey();
   const [date, setDate] = useState(ctx.selDate);
+  useEffect(() => { setDate(ctx.selDate); }, [ctx.selDate, ctx.selDateSeq]);
   const s = ctx.state;
   // Monday of the week containing date
   const monday = useMemo(() => { const d = dowOf(date); const back = (d + 6) % 7; return addDays(date, -back); }, [date]);
@@ -533,7 +535,7 @@ function PlanTab({ ctx }) {
         {week.map((k) => {
           const wp = resolveWorkout(k, s);
           const f = dayFlags(k, s);
-          const cls = `week-day ${k === todayKey() ? 'today' : ''} ${k === date ? 'selected' : ''}`;
+          const cls = `week-day ${k === today ? 'today' : ''} ${k === date ? 'selected' : ''}`;
           return (
             <button className={cls} key={k} onClick={() => setDate(k)}>
               <div className="wd-top"><span className="wd-dow">{DAY_SHORT[dowOf(k)]}</span><span className="wd-num">{shortDate(k)}</span></div>
@@ -692,7 +694,9 @@ export function BenchHistoryFix({ ctx, always = false }) {
 }
 
 export function TrainTab({ ctx }) {
+  const today = ctx.today || todayKey();
   const [date, setDate] = useState(ctx.selDate);
+  useEffect(() => { setDate(ctx.selDate); }, [ctx.selDate, ctx.selDateSeq]);
   const [expanded, setExpanded] = useState({});
   const [adding, setAdding] = useState(false);
   const [swapping, setSwapping] = useState(false);
@@ -701,7 +705,7 @@ export function TrainTab({ ctx }) {
   const [shifting, setShifting] = useState(false);
   const s = ctx.state;
   const plan = resolveWorkout(date, s);
-  const catchUp = date === todayKey() ? missedSessions(date, s) : [];
+  const catchUp = date === today ? missedSessions(date, s) : [];
   const session = ctx.getSession(date);
   const flags = dayFlags(date, s);
   const prog = workoutProgress(session);
@@ -811,7 +815,7 @@ export function TrainTab({ ctx }) {
   return (
     <div>
       <div className="page-title">Train</div>
-      <DateNav date={date} setDate={setDate} />
+      <DateNav date={date} setDate={setDate} today={today} />
 
       {swapNotice ? <Banner tone="cyan" icon={Check} role="status" aria-live="polite">{swapNotice}</Banner> : null}
 
@@ -1046,7 +1050,9 @@ export function TrainTab({ ctx }) {
 // FUEL
 // =====================================================================
 function FuelTab({ ctx }) {
+  const today = ctx.today || todayKey();
   const [date, setDate] = useState(ctx.selDate);
+  useEffect(() => { setDate(ctx.selDate); }, [ctx.selDate, ctx.selDateSeq]);
   const s = ctx.state;
   const nut = resolveNutrition(date, s);
   const flags = dayFlags(date, s);
@@ -1066,7 +1072,7 @@ function FuelTab({ ctx }) {
   return (
     <div>
       <div className="page-title">Fuel</div>
-      <DateNav date={date} setDate={setDate} />
+      <DateNav date={date} setDate={setDate} today={today} />
       <DayNutritionMode date={date} ctx={ctx} />
 
       {fastEnd ? <Banner tone="amber" icon={Timer}>{fastEnd.noMoon ? 'No-moon fast' : 'Scheduled fast'} until {fastEnd.label}. Water, black coffee and green tea only, then follow the vegetarian plan.</Banner> : null}
@@ -1233,7 +1239,8 @@ function FuelTab({ ctx }) {
 const SEGMENT_KEYS = SEGMENT_FIELDS.flatMap((f) => [f.key, f.fat]);
 const BLANK_SCAN = () => { const o = { date: todayKey() }; SCAN_FIELDS.forEach((f) => { o[f.key] = ''; }); SEGMENT_KEYS.forEach((k) => { o[k] = ''; }); return o; };
 
-function BodyTab({ ctx }) {
+export function BodyTab({ ctx }) {
+  const today = ctx.today || todayKey();
   const [bodyView, setBodyView] = useState('scans');
   const s = ctx.state;
   const scans = sortedScans(s);
@@ -1252,11 +1259,16 @@ function BodyTab({ ctx }) {
     visceral: sc.visceralFatArea, lean: sc.leanMass,
   }));
 
+  const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date || '').trim());
   const openAdd = () => { setDraft(BLANK_SCAN()); setEditing('new'); };
   const openEdit = (sc) => { setDraft({ ...sc }); setEditing(sc.id); };
   const save = () => {
-    const clean = { ...draft };
-    SCAN_FIELDS.forEach((f) => { clean[f.key] = clean[f.key] === '' ? 0 : parseFloat(clean[f.key]); });
+    if (!dateValid) return;
+    const clean = { ...draft, date: String(draft.date).trim() };
+    SCAN_FIELDS.forEach((f) => {
+      const v = parseFloat(clean[f.key]);
+      clean[f.key] = Number.isFinite(v) ? v : 0;
+    });
     // Segments are optional: a blank stays absent rather than becoming a measured 0.
     SEGMENT_KEYS.forEach((k) => {
       const v = parseFloat(clean[k]);
@@ -1294,7 +1306,7 @@ function BodyTab({ ctx }) {
       <div>
         <div className="page-title">Body</div>
         {viewToggle}
-        <ProgressPhotos today={todayKey()} />
+        <ProgressPhotos today={today} />
       </div>
     );
   }
@@ -1423,7 +1435,8 @@ function BodyTab({ ctx }) {
               </React.Fragment>
             ))}
           </div>
-          <button className="btn primary block" onClick={save} style={{ marginTop: 6 }}><Save size={15} /> Save scan</button>
+          {!dateValid ? <div className="hint" role="alert" style={{ color: 'var(--amber)', marginBottom: 6 }}>Enter a valid scan date (YYYY-MM-DD) before saving.</div> : null}
+          <button className="btn primary block" disabled={!dateValid} onClick={save} style={{ marginTop: 6 }}><Save size={15} /> Save scan</button>
         </Sheet>
       ) : null}
     </div>
@@ -1431,13 +1444,22 @@ function BodyTab({ ctx }) {
 }
 
 function WatchPanel({ ctx }) {
-  const [date, setDate] = useState(todayKey());
+  const today = ctx.today || todayKey();
+  const [date, setDate] = useState(today);
+  const prevTodayRef = useRef(today);
+  useEffect(() => {
+    const prev = prevTodayRef.current;
+    if (prev !== today) {
+      prevTodayRef.current = today;
+      setDate((cur) => (cur === prev ? today : cur));
+    }
+  }, [today]);
   const w = watchFor(date, ctx.state);
   const lastSync = ctx.state.lastHealthSync || {};
   const syncedLabels = (lastSync.fields || []).map((key) => WATCH_FIELDS.find((field) => field.key === key)?.label || key);
   return (
     <Card>
-      <DateNav date={date} setDate={setDate} />
+      <DateNav date={date} setDate={setDate} today={today} />
       {lastSync.at ? (
         <Banner tone="green" icon={Watch}>
           Last Apple Health import: {lastSync.count} value{lastSync.count === 1 ? '' : 's'} for {prettyDate(lastSync.date)} at {new Date(lastSync.at).toLocaleString()}.
@@ -1469,7 +1491,9 @@ function WatchPanel({ ctx }) {
 // HABITS
 // =====================================================================
 function HabitsTab({ ctx }) {
+  const today = ctx.today || todayKey();
   const [date, setDate] = useState(ctx.selDate);
+  useEffect(() => { setDate(ctx.selDate); }, [ctx.selDate, ctx.selDateSeq]);
   const s = ctx.state;
   const { status } = habitStatus(date, s);
   const pct = habitPct(date, s);
@@ -1482,10 +1506,10 @@ function HabitsTab({ ctx }) {
 
   // streak: consecutive days back from today with habit pct >= 60
   const streak = useMemo(() => {
-    let n = 0, d = todayKey();
+    let n = 0, d = today;
     for (let i = 0; i < 120; i++) { if (habitPct(d, s) >= 60) { n++; d = addDays(d, -1); } else break; }
     return n;
-  }, [s]);
+  }, [s, today]);
 
   const missed = todaysHabits.filter((h) => !status[h.key]);
   const allSelected = todaysHabits.length > 0 && missed.length === 0;
@@ -1497,7 +1521,7 @@ function HabitsTab({ ctx }) {
   return (
     <div>
       <div className="page-title">Habits</div>
-      <DateNav date={date} setDate={setDate} />
+      <DateNav date={date} setDate={setDate} today={today} />
 
       <div className="grid-2">
         <Card>
@@ -1552,7 +1576,7 @@ function HabitsTab({ ctx }) {
 function StatsTab({ ctx }) {
   const s = ctx.state;
   const [mapDays, setMapDays] = useState(7);
-  const today = todayKey();
+  const today = ctx.today || todayKey();
   const avg = (n) => {
     let sum = 0, c = 0;
     for (let i = 0; i < n; i++) { const d = addDays(today, -i); sum += dailyScore(d, s).score; c++; }
@@ -2165,7 +2189,62 @@ function ActivityFactorCheck({ s, ctx }) {
   );
 }
 
-function MoreTab({ ctx }) {
+export function NumericField({
+  label, value, onCommit, integer = false, min = null, fallback = 0, rawString = false,
+}) {
+  const id = React.useId();
+  const format = (v) => (v === undefined || v === null ? '' : String(v));
+  const [draft, setDraft] = useState(() => format(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(format(value));
+  }, [value, focused]);
+
+  const parse = (text) => {
+    const trimmed = String(text ?? '').trim();
+    if (!trimmed || trimmed === '.' || trimmed === '-' || trimmed === '-.') return null;
+    const n = integer ? parseInt(trimmed, 10) : parseFloat(trimmed);
+    if (!Number.isFinite(n)) return null;
+    if (min != null && n < min) return null;
+    return n;
+  };
+
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        className="input mono"
+        inputMode={integer ? 'numeric' : 'decimal'}
+        value={draft}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          if (rawString) {
+            onCommit(next);
+            return;
+          }
+          // Preserve incomplete decimal/empty input while typing (e.g. "1." or "").
+          if (!integer && /\.\s*$/.test(next)) return;
+          const parsed = parse(next);
+          if (parsed !== null) onCommit(parsed);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (rawString) return;
+          const parsed = parse(draft);
+          const finalVal = parsed !== null ? parsed : fallback;
+          onCommit(finalVal);
+          setDraft(format(finalVal));
+        }}
+      />
+    </div>
+  );
+}
+
+export function MoreTab({ ctx }) {
   const s = ctx.state;
   const [importErr, setImportErr] = useState('');
 
@@ -2184,11 +2263,13 @@ function MoreTab({ ctx }) {
     reader.readAsText(file);
   };
 
-  const num = (label, key, obj, setter) => (
-    <div className="field">
-      <label>{label}</label>
-      <input className="input mono" inputMode="decimal" value={obj[key]} onChange={(e) => setter(key, e.target.value)} />
-    </div>
+  const num = (label, key, obj, setter, opts = {}) => (
+    <NumericField
+      label={label}
+      value={obj[key]}
+      onCommit={(v) => setter(key, v)}
+      {...opts}
+    />
   );
 
   return (
@@ -2201,18 +2282,18 @@ function MoreTab({ ctx }) {
           <Card>
             <div className="field"><label>Name</label><input className="input" value={s.profile.name} onChange={(e) => ctx.setProfile('name', e.target.value)} /></div>
             <div className="field-row cols-3">
-              {num('Height (in)', 'heightIn', s.profile, (k, v) => ctx.setProfile(k, parseFloat(v) || 0))}
-              {num('Age', 'age', s.profile, (k, v) => ctx.setProfile(k, parseFloat(v) || 0))}
-              {num('Start wt (lb)', 'startWeightLb', s.profile, (k, v) => ctx.setProfile(k, parseFloat(v) || 0))}
+              {num('Height (in)', 'heightIn', s.profile, (k, v) => ctx.setProfile(k, v))}
+              {num('Age', 'age', s.profile, (k, v) => ctx.setProfile(k, v))}
+              {num('Start wt (lb)', 'startWeightLb', s.profile, (k, v) => ctx.setProfile(k, v))}
             </div>
           </Card>
 
           <SectionTitle>Goals</SectionTitle>
           <Card>
             <div className="field-row cols-3">
-              {num('Fat loss (lb)', 'goalFatLossLb', s.profile, (k, v) => ctx.setProfile(k, parseFloat(v) || 0))}
-              {num('Waist goal (in)', 'goalWaistIn', s.profile, (k, v) => ctx.setProfile(k, parseFloat(v) || 0))}
-              {num('Body fat goal %', 'goalBodyFatPct', s.profile, (k, v) => ctx.setProfile(k, parseFloat(v) || 0))}
+              {num('Fat loss (lb)', 'goalFatLossLb', s.profile, (k, v) => ctx.setProfile(k, v))}
+              {num('Waist goal (in)', 'goalWaistIn', s.profile, (k, v) => ctx.setProfile(k, v))}
+              {num('Body fat goal %', 'goalBodyFatPct', s.profile, (k, v) => ctx.setProfile(k, v))}
             </div>
           </Card>
 
@@ -2230,12 +2311,12 @@ function MoreTab({ ctx }) {
               </>
             ); })()}
             <div className="field-row cols-3">
-              {num('Deficit %', 'deficitPercent', s.settings, (k, v) => ctx.setSetting(k, parseFloat(v) || 0))}
-              {num('Activity factor', 'activityFactor', s.settings, (k, v) => ctx.setSetting(k, parseFloat(v) || 0))}
-              {num('Water (L)', 'waterTargetL', s.settings, (k, v) => ctx.setSetting(k, parseFloat(v) || 0))}
+              {num('Deficit %', 'deficitPercent', s.settings, (k, v) => ctx.setSetting(k, v))}
+              {num('Activity factor', 'activityFactor', s.settings, (k, v) => ctx.setSetting(k, v))}
+              {num('Water (L)', 'waterTargetL', s.settings, (k, v) => ctx.setSetting(k, v))}
             </div>
             <div className="field-row cols-3">
-              {num('Steps', 'stepsTarget', s.settings, (k, v) => ctx.setSetting(k, parseFloat(v) || 0))}
+              {num('Steps', 'stepsTarget', s.settings, (k, v) => ctx.setSetting(k, v))}
               <div className="field">
                 <label htmlFor="thursday-veg">Vegetarian Thursday</label>
                 <label className="toggle-row" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40 }}>
@@ -2261,9 +2342,9 @@ function MoreTab({ ctx }) {
           <SectionTitle>Supplements and labs</SectionTitle>
           <Card>
             <div className="field-row cols-3">
-              {num('Total daily D3 (IU)', 'd3Dose', s.settings, (k, v) => ctx.setSetting(k, v))}
-              {num('Magnesium elemental', 'magElementalMg', s.settings, (k, v) => ctx.setSetting(k, v))}
-              {num('Biotin dose', 'biotinDose', s.settings, (k, v) => ctx.setSetting(k, v))}
+              {num('Total daily D3 (IU)', 'd3Dose', s.settings, (k, v) => ctx.setSetting(k, v), { rawString: true })}
+              {num('Magnesium elemental', 'magElementalMg', s.settings, (k, v) => ctx.setSetting(k, v), { rawString: true })}
+              {num('Biotin dose', 'biotinDose', s.settings, (k, v) => ctx.setSetting(k, v), { rawString: true })}
             </div>
             <div className="hint" style={{ marginBottom: 10 }}>Vitamin D is 50 ng/mL, so D3 + K2 is maintenance. Track total daily IU across all products. Log elemental magnesium, not capsule weight.</div>
 
@@ -2303,7 +2384,7 @@ function MoreTab({ ctx }) {
           <Card>
             <div className="btn-row">
               <button className="btn sm" onClick={() => download('recomp-os-backup.json', exportJSON(s))}><Download size={14} /> Export JSON</button>
-              <label className="btn sm"><Upload size={14} /> Import JSON<input className="file-input" type="file" accept=".json" onChange={(e) => { const f = e.target.files?.[0]; if (f) doImport(f); }} /></label>
+              <label className="btn sm"><Upload size={14} /> Import JSON<input className="file-input" type="file" accept=".json" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) doImport(f); }} /></label>
               <button className="btn sm ghost" onClick={() => download('workout-history.csv', workoutCSV(s), 'text/csv')}><Download size={14} /> Workout CSV</button>
             </div>
             {importErr ? <Banner tone="red" icon={AlertTriangle}>{importErr}</Banner> : null}
@@ -2344,8 +2425,8 @@ function MoreTab({ ctx }) {
             <div className="field"><label>Restart phase start date</label><input className="input" type="date" value={s.settings.restartPhaseStartDate || ''} onChange={(e) => ctx.setSetting('restartPhaseStartDate', e.target.value)} /></div>
             <div className={`field-row ${s.settings.restartLoadEnabled ? 'cols-3' : 'cols-2'}`}>
               <div className="field"><label>Next body scan date</label><input className="input" type="date" value={s.settings.nextBodyScanDate || ''} onChange={(e) => ctx.setSetting('nextBodyScanDate', e.target.value)} /></div>
-              <div className="field"><label>Scan every (days)</label><input className="input mono" inputMode="numeric" value={s.settings.scanFrequencyDays} onChange={(e) => ctx.setSetting('scanFrequencyDays', parseInt(e.target.value, 10) || 30)} /></div>
-              {s.settings.restartLoadEnabled ? <div className="field"><label>Restart load %</label><input className="input mono" inputMode="numeric" value={s.settings.defaultRestartLoadPercent} onChange={(e) => ctx.setSetting('defaultRestartLoadPercent', parseFloat(e.target.value) || 0)} /></div> : null}
+              <NumericField label="Scan every (days)" value={s.settings.scanFrequencyDays} integer min={1} fallback={30} onCommit={(v) => ctx.setSetting('scanFrequencyDays', v)} />
+              {s.settings.restartLoadEnabled ? <NumericField label="Restart load %" value={s.settings.defaultRestartLoadPercent} fallback={0} onCommit={(v) => ctx.setSetting('defaultRestartLoadPercent', v)} /> : null}
             </div>
             <div className="hint" style={{ marginBottom: 8 }}>Leave scan date blank to auto-use last scan + {s.settings.scanFrequencyDays} days. Manual dates are kept until you tap Auto.</div>
             <div className="btn-row">
@@ -2411,12 +2492,48 @@ export default function BodyRecompOS() {
     });
   }, []);
   const [tab, setTab] = useState('home');
-  const [selDate, setSelDate] = useState(todayKey());
+  const [today, setToday] = useState(todayKey);
+  const todayRef = useRef(today);
+  todayRef.current = today;
+  const [selDate, setSelDate] = useState(today);
+  const [selDateSeq, setSelDateSeq] = useState(0);
+  const selectDate = (d) => { setSelDate(d); setSelDateSeq((n) => n + 1); };
   const [healthNotice, setHealthNotice] = useState(null);
   const [noMoonReminder, setNoMoonReminder] = useState(() => {
     try { return nextNoMoonReminder(todayKey(), localStorage.getItem('recomp-no-moon-reminder-dismissed') || ''); }
     catch { return nextNoMoonReminder(todayKey()); }
   });
+
+  // Advance "today" (and selDate if the user was still on the previous day)
+  // whenever a long-lived PWA crosses midnight or wakes up the next morning.
+  useEffect(() => {
+    const checkRollover = () => {
+      const current = todayKey();
+      const prev = todayRef.current;
+      if (current === prev) return;
+      todayRef.current = current;
+      setToday(current);
+      setSelDate((cur) => (cur === prev ? current : cur));
+      try {
+        setNoMoonReminder(nextNoMoonReminder(current, localStorage.getItem('recomp-no-moon-reminder-dismissed') || ''));
+      } catch {
+        setNoMoonReminder(nextNoMoonReminder(current));
+      }
+    };
+    const onResume = () => {
+      if (document.visibilityState !== 'hidden') checkRollover();
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('pageshow', onResume);
+    const interval = setInterval(checkRollover, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('pageshow', onResume);
+      clearInterval(interval);
+    };
+  }, []);
 
   // Stamp changes synchronously inside setState (above) so field-level sync
   // stamps never race with background cloud merges, then persist every update.
@@ -2428,7 +2545,6 @@ export default function BodyRecompOS() {
   // Silently prewarm today's scheduled 3D demos on idle so the first "How to"
   // tap opens instantaneously (~10–50 ms instead of 3–4 s).
   useEffect(() => {
-    const today = todayKey();
     const plan = resolveWorkout(today, state);
     const sessionEntries = state.workoutSessions?.[today]?.entries || {};
     const names = [
@@ -2457,7 +2573,7 @@ export default function BodyRecompOS() {
       if (ric && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(handle);
       else clearTimeout(handle);
     };
-  }, [state.profile?.gender, state.program, state.workoutSwaps, state.workoutShifts, state.saturdayMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [today, state.profile?.gender, state.program, state.workoutSwaps, state.workoutShifts, state.saturdayMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Apple Health sync: a Shortcut opens #health?steps=..&sleep=.. etc.
   // Read them on initial launch and on later hash changes. iOS may reuse an
@@ -2498,7 +2614,6 @@ export default function BodyRecompOS() {
   }, []);
 
   const phase = phaseInfo(state);
-  const today = todayKey();
   const score = dailyScore(today, state).score;
 
   // ----- state helpers exposed to tabs -----
@@ -2542,7 +2657,7 @@ export default function BodyRecompOS() {
   const acknowledgeNoMoonReminder = (openPlan = false) => {
     if (!noMoonReminder) return;
     try { localStorage.setItem('recomp-no-moon-reminder-dismissed', noMoonReminder.date); } catch { /* ignore */ }
-    if (openPlan) { setSelDate(noMoonReminder.date); setTab('fuel'); }
+    if (openPlan) { selectDate(noMoonReminder.date); setTab('fuel'); }
     setNoMoonReminder(null);
   };
   const swapWorkoutDates = (firstDate, secondDate) => setState((prev) => {
@@ -2620,7 +2735,7 @@ export default function BodyRecompOS() {
   const restartCalendar = (dateStr) => mutate((d) => { d.settings.programStartDate = dateStr; d.settings.restartPhaseStartDate = dateStr; });
   const autoScanDate = () => mutate((d) => { const c = programCalendar(d); d.settings.nextBodyScanDate = c.autoNextScanDate; });
   const recalcNow = () => mutate((d) => { d.settings.lastRecalc = Date.now(); }); // forces a fresh derive + re-render
-  const replaceState = (obj) => setState(() => migrateState(obj));
+  const replaceState = (obj) => setState((prev) => prepareImportedState(prev, obj));
   const resetAll = () => setState((prev) => ({ ...defaultState(), _mergedAt: prev._mergedAt || 0 }));
   // Sample data fills only EMPTY days — any real log you already have
   // (today's workout, meals, watch numbers) is kept untouched.
@@ -2662,8 +2777,21 @@ export default function BodyRecompOS() {
   }, [state.settings.syncUrl, syncCredentialVersion]);
 
   const rememberCloudWrite = (at) => {
-    localStorage.setItem(SYNC_UPDATED_KEY, String(at));
+    try { localStorage.setItem(SYNC_UPDATED_KEY, String(at)); } catch { /* storage blocked or full */ }
     setSyncLastAt(at);
+  };
+
+  const applyPulledRemote = (remote) => {
+    setState((local) => {
+      const merged = mergeRemoteIfChanged(local, remote.state, mergeSyncedState);
+      if (remote.version === 1) {
+        lastPushedState.current = '';
+      } else if (syncedFingerprint(merged) === syncedFingerprint(remote.state)) {
+        lastPushedState.current = stateFingerprint(merged);
+      }
+      return merged;
+    });
+    if (remote.updatedAt) rememberCloudWrite(remote.updatedAt);
   };
 
   // Pull immediately before every write, merge both snapshots, then use the
@@ -2716,9 +2844,7 @@ export default function BodyRecompOS() {
       const { syncId, key, legacy } = await deriveSync(pass);
       const remote = await pullRemote(url, syncId, key, legacy);
       if (!remote) { setSyncPhase('hydrated'); setSyncStatus({ type: 'info', msg: 'No cloud data yet. Your local copy is ready to back up.' }); return; }
-      setState((local) => mergeRemoteIfChanged(local, remote.state, mergeSyncedState));
-      if (remote.version === 1) lastPushedState.current = '';
-      rememberCloudWrite(remote.updatedAt);
+      applyPulledRemote(remote);
       setSyncPhase('hydrated');
       setSyncStatus({ type: 'ok', msg: 'Merged cloud data. Logs already on this device were retained.' });
     } catch (e) {
@@ -2767,9 +2893,7 @@ export default function BodyRecompOS() {
         const remote = await pullRemote(url, syncId, key, legacy);
         if (!active) return;
         if (remote) {
-          setState((local) => mergeRemoteIfChanged(local, remote.state, mergeSyncedState));
-          if (remote.version === 1) lastPushedState.current = '';
-          rememberCloudWrite(remote.updatedAt);
+          applyPulledRemote(remote);
         }
         lastCloudPullAtRef.current = Date.now();
         setSyncPhase('hydrated');
@@ -2831,9 +2955,7 @@ export default function BodyRecompOS() {
         if (!active || cloudPushInFlightRef.current) return;
         lastCloudPullAtRef.current = Date.now();
         if (remote) {
-          setState((local) => mergeRemoteIfChanged(local, remote.state, mergeSyncedState));
-          if (remote.version === 1) lastPushedState.current = '';
-          if (remote.updatedAt && remote.updatedAt !== syncLastAt) rememberCloudWrite(remote.updatedAt);
+          applyPulledRemote(remote);
         }
       } catch {
         // Quiet background refresh: keep local state safe and retry on next wake/online.
@@ -3006,7 +3128,7 @@ export default function BodyRecompOS() {
     healthCheck, healthReady, checkHealth: () => setHealthRetryTick((tick) => tick + 1),
     setSyncSecret: (value) => { setSyncSecret(value); setSyncCredentialVersion((version) => version + 1); },
     syncCredentialVersion,
-    selDate, setSelDate, goto: setTab,
+    today, selDate, selDateSeq, setSelDate: selectDate, goto: setTab,
   };
 
   const tabTitle = { home: 'Dashboard', plan: 'Planner', train: 'Train', fuel: 'Fuel', body: 'Body', habits: 'Habits', stats: 'Stats', more: 'More' }[tab];
